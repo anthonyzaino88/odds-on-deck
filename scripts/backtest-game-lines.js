@@ -5,6 +5,10 @@
  *   node scripts/backtest-game-lines.js --summary
  *   node scripts/backtest-game-lines.js --dry-run
  *   node scripts/backtest-game-lines.js --verbose --sport nfl --market moneyline
+ *   node scripts/backtest-game-lines.js --lock-rule t-minus-60
+ *
+ * Default lock is production 8:30 AM ET. --lock-rule t-minus-60 uses the
+ * latest quote ≥ 60 minutes before start.
  *
  * Never writes. Never calls The Odds API. Prints SAMPLE_TOO_SMALL when
  * the holdout is under 200 games.
@@ -22,6 +26,7 @@ import {
   parseBacktestArgs,
   walkForwardBacktest,
 } from '../lib/game-line-backtest.js'
+import { normalizeGameLineOddsRow } from '../lib/game-line-quote.js'
 
 config({ path: '.env.local' })
 
@@ -30,8 +35,10 @@ export const BACKTEST_USAGE = `Usage:
                                       [--sport nfl|nhl|mlb|all]
                                       [--market moneyline|spreads|totals|all]
                                       [--model nfl-selection-v1.1.0]
+                                      [--lock-rule morning-et|t-minus-60]
 
 Read-only. Zero Odds API credits. Default output is --summary.
+Default lock is morning-et (8:30 AM ET, production record-game-lines).
 `
 
 function missingTable(error, names) {
@@ -131,7 +138,7 @@ export async function loadBacktestDataset(supabase, { log = console } = {}) {
 }
 
 function closingOddsAsOdds(rows) {
-  return (rows || []).map((row) => ({
+  return (rows || []).map((row) => normalizeGameLineOddsRow({
     ...row,
     gameId: row.gameId || row.game_id,
     ts: row.ts || row.snapshotAt || row.snapshot_at,

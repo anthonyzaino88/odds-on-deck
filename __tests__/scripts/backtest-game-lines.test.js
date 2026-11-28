@@ -21,6 +21,9 @@ describe('backtest-game-lines script contract', () => {
     expect(parseBacktestArgs(['--dry-run']).dryRun).toBe(true)
     expect(parseBacktestArgs(['--summary']).summary).toBe(true)
     expect(parseBacktestArgs(['--sport', 'nfl', '--market', 'totals']).market).toBe('totals')
+    expect(parseBacktestArgs([]).lockRule).toBe('morning-et')
+    expect(parseBacktestArgs(['--lock-rule', 't-minus-60']).lockRule).toBe('t-minus-60')
+    expect(BACKTEST_USAGE).toMatch(/lock-rule/)
   })
 
   test('does not change quiet-window or publish gating', () => {
