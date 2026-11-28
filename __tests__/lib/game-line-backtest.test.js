@@ -1,14 +1,21 @@
 import {
   assertNoLookAhead,
+  brierScore,
   etFoldKey,
   formatBacktestReport,
+  logLoss,
   nflFetchClockAtLock,
   noVigPair,
   pickLockTime,
   selectCloseQuote,
   summarizeBacktest,
   walkForwardBacktest,
+  LOCK_RULE_T_MINUS_60,
 } from '../../lib/game-line-backtest.js'
+import {
+  normalizeGameLineOddsRow,
+  morningLockDeadlineMs,
+} from '../../lib/game-line-quote.js'
 import {
   PUBLISH_MIN_SAMPLE,
   sampleSizeStatus,
@@ -27,6 +34,10 @@ import {
   blendModelProbTowardMarket,
   calculateNFLSelection,
 } from '../../lib/nfl-selection-model.js'
+import {
+  NHL_SKIP_REASONS,
+  calculateNhlWinProbabilities,
+} from '../../lib/edge-nfl-nhl.js'
 import { runBacktestGameLines } from '../../scripts/backtest-game-lines.js'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -164,7 +175,7 @@ describe('lock time rejects look-ahead quotes', () => {
       ts: '2025-11-16T18:05:00.000Z',
       quotedAt: '2025-11-16T18:04:00.000Z',
     })
-    const lock = pickLockTime(game, [afterKickoff], { market: 'moneyline' })
+    const lock = pickLockTime(game, [afterKickoff], { market: 'moneyline', lockRule: LOCK_RULE_T_MINUS_60 })
     expect(lock.quote).toBeNull()
     expect(lock.reason).toBe('no_lock_quote')
   })
@@ -179,7 +190,7 @@ describe('lock time rejects look-ahead quotes', () => {
       priceHome: -170,
       priceAway: 145,
     })
-    const lock = pickLockTime(game, [lockQuote, closeQuote], { market: 'moneyline' })
+    const lock = pickLockTime(game, [lockQuote, closeQuote], { market: 'moneyline', lockRule: LOCK_RULE_T_MINUS_60 })
     expect(lock.quote.id).toBe('odd-h2h-lock')
     expect(lock.lockAt).toBe(LOCK)
 
@@ -197,7 +208,7 @@ describe('lock time rejects look-ahead quotes', () => {
       priceHome: -170,
       priceAway: 145,
     })
-    const lock = pickLockTime(game, [lockQuote, closeQuote], { market: 'moneyline' })
+    const lock = pickLockTime(game, [lockQuote, closeQuote], { market: 'moneyline', lockRule: LOCK_RULE_T_MINUS_60 })
     expect(lock.quote).toBeTruthy()
     expect(lock.quote.id).not.toMatch(/^clvclose:/)
     expect(lock.quote.id).toBe('odd-h2h-lock')
@@ -447,7 +458,7 @@ describe('no look-ahead in form, injuries, or team stats', () => {
         ts: '2025-11-16T17:50:00.000Z',
         quotedAt: '2025-11-16T17:48:00.000Z',
       })],
-    }, { sport: 'nfl', market: 'moneyline' })
+    }, { sport: 'nfl', market: 'moneyline', lockRule: LOCK_RULE_T_MINUS_60 })
     expect(result.lookAheadRejected.some((row) => row.priorId === 'g-leaky')).toBe(true)
     expect(result.inventory.lookAheadRejected).toBeGreaterThan(0)
     const available = gamesAvailableBeforeLock([leaky, week2], LOCK)
@@ -467,13 +478,17 @@ describe('no look-ahead in form, injuries, or team stats', () => {
 describe('walk-forward does not feed the close into the model', () => {
   test('the committed NFL fixture never uses the close as a lock quote and scores a bet', () => {
     const kickoff = BACKTEST_NFL_FIXTURE.games.find((game) => game.id === 'g-week2')
-    const lock = pickLockTime(kickoff, BACKTEST_NFL_FIXTURE.odds, { market: 'moneyline' })
+    const lock = pickLockTime(kickoff, BACKTEST_NFL_FIXTURE.odds, {
+      market: 'moneyline',
+      lockRule: LOCK_RULE_T_MINUS_60,
+    })
     expect(lock.quote.id).toBe('odd-h2h-lock')
     expect(lock.quote.id).not.toMatch(/^clvclose:/)
     const result = walkForwardBacktest(BACKTEST_NFL_FIXTURE, {
       sport: 'nfl',
       market: 'moneyline',
       model: NFL_SELECTION_MODEL_VERSION,
+      lockRule: LOCK_RULE_T_MINUS_60,
     })
     expect(result.lookAheadRejected).toEqual([])
     expect(result.inventory.games).toBe(9)
@@ -519,7 +534,7 @@ describe('walk-forward does not feed the close into the model', () => {
         ts: '2025-11-16T17:50:00.000Z',
         quotedAt: '2025-11-16T17:48:00.000Z',
       })],
-    }, { sport: 'nfl', market: 'moneyline', model: NFL_SELECTION_MODEL_VERSION })
+    }, { sport: 'nfl', market: 'moneyline', model: NFL_SELECTION_MODEL_VERSION, lockRule: LOCK_RULE_T_MINUS_60 })
     expect(result.skips.some((row) => row.reason === 'stale_team_data')).toBe(false)
     const row = result.rows.find((item) => item.gameId === 'g-week2' && item.market === 'moneyline')
     expect(row).toBeTruthy()
@@ -542,7 +557,7 @@ describe('walk-forward does not feed the close into the model', () => {
       odds: [lockQuote],
       closingOdds: [closeQuote],
       injuries: [],
-    }, { sport: 'nfl', market: 'moneyline', model: NFL_SELECTION_MODEL_VERSION })
+    }, { sport: 'nfl', market: 'moneyline', model: NFL_SELECTION_MODEL_VERSION, lockRule: LOCK_RULE_T_MINUS_60 })
 
     const row = result.rows.find((item) => item.gameId === 'g-week2' && item.market === 'moneyline')
     expect(row).toBeTruthy()
@@ -583,7 +598,7 @@ describe('walk-forward does not feed the close into the model', () => {
       games: [earlier, week1],
       odds: [earlierLock],
       closingOdds: [earlierClose],
-    }, { sport: 'nfl', market: 'moneyline' })
+    }, { sport: 'nfl', market: 'moneyline', lockRule: LOCK_RULE_T_MINUS_60 })
 
     const available = gamesAvailableBeforeLock([earlier, week1], '2025-11-09T17:00:00.000Z')
     expect(available.map((game) => game.id)).not.toContain('g-week1-live')
@@ -746,5 +761,233 @@ describe('backtest CLI', () => {
   test('noVig pair always normalizes including underround', () => {
     const pair = noVigPair(-110, -110)
     expect(pair.side + pair.other).toBeCloseTo(1, 8)
+  })
+})
+
+describe('close mapping, no-vig close, and scoring guards', () => {
+  test('maps ClosingOdds price_home / price_away onto the harness fields', () => {
+    const mapped = normalizeGameLineOddsRow({
+      id: 'clvclose:g-week2|fanduel|h2h',
+      game_id: 'g-week2',
+      book: 'FanDuel',
+      market: 'h2h',
+      price_home: -170,
+      price_away: 145,
+      snapshot_at: '2025-11-16T17:50:00.000Z',
+      quoted_at: '2025-11-16T17:48:00.000Z',
+    })
+    expect(mapped.gameId).toBe('g-week2')
+    expect(mapped.priceHome).toBe(-170)
+    expect(mapped.priceAway).toBe(145)
+    expect(mapped.ts).toBe('2025-11-16T17:50:00.000Z')
+    expect(mapped.quotedAt).toBe('2025-11-16T17:48:00.000Z')
+
+    const totals = normalizeGameLineOddsRow({
+      id: 'clvclose:g-week2|fanduel|totals',
+      game_id: 'g-week2',
+      market: 'totals',
+      price_home: -112,
+      price_away: -108,
+      total: 47.5,
+      snapshot_at: '2025-11-16T17:50:00.000Z',
+      quoted_at: '2025-11-16T17:48:00.000Z',
+    })
+    expect(totals.priceOver).toBe(-108)
+    expect(totals.priceUnder).toBe(-112)
+    expect(totals.priceAway).toBe(-108)
+    expect(totals.priceHome).toBe(-112)
+
+    const spread = normalizeGameLineOddsRow({
+      id: 'clvclose:g-week2|fanduel|spreads',
+      game_id: 'g-week2',
+      market: 'spreads',
+      price_home: -110,
+      price_away: -110,
+      spread: -3.5,
+      snapshot_at: '2025-11-16T17:50:00.000Z',
+      quoted_at: '2025-11-16T17:48:00.000Z',
+    })
+    expect(spread.spread).toBe(-3.5)
+    expect(spread.priceHome).toBe(-110)
+  })
+
+  test('selectCloseQuote matches snake_case clvclose rows by game + market + line', () => {
+    const game = upcoming()
+    const close = selectCloseQuote([{
+      id: 'clvclose:g-week2|fanduel|h2h',
+      game_id: 'g-week2',
+      book: 'FanDuel',
+      market: 'h2h',
+      price_home: -170,
+      price_away: 145,
+      snapshot_at: '2025-11-16T17:50:00.000Z',
+      quoted_at: '2025-11-16T17:48:00.000Z',
+    }], { game, market: 'moneyline' })
+    expect(close.quote).toBeTruthy()
+    expect(close.quote.priceHome).toBe(-170)
+    expect(close.lineMoved).toBe(false)
+
+    const totals = selectCloseQuote([{
+      id: 'clvclose:g-week2|fanduel|totals',
+      game_id: 'g-week2',
+      book: 'FanDuel',
+      market: 'totals',
+      price_home: -112,
+      price_away: -108,
+      total: 44.5,
+      snapshot_at: '2025-11-16T17:50:00.000Z',
+      quoted_at: '2025-11-16T17:48:00.000Z',
+    }], { game, market: 'totals', lockLine: 44.5 })
+    expect(totals.quote.total).toBe(44.5)
+    expect(totals.lineMoved).toBe(false)
+  })
+
+  test('no-vig close probability is oriented to home/over, not American odds', () => {
+    const pair = noVigPair(-150, 130)
+    expect(pair.side).toBeGreaterThan(0.5)
+    expect(pair.side).toBeLessThan(0.7)
+    expect(pair.side + pair.other).toBeCloseTo(1, 8)
+    expect(brierScore(-150, 1)).toBeNull()
+    expect(logLoss(-150, 1)).toBeNull()
+    expect(brierScore(pair.side, 1)).toBeCloseTo((pair.side - 1) ** 2, 8)
+    expect(logLoss(0.5, 1)).toBeCloseTo(-Math.log(0.5), 8)
+    expect(brierScore(0.5, 1)).toBeCloseTo(0.25, 8)
+  })
+
+  test('walk-forward scores snake_case closes as no-vig probabilities', () => {
+    const week2 = upcoming()
+    const result = walkForwardBacktest({
+      games: [...priorFinals('KC', 'SEA'), ...priorFinals('LV', 'NYJ'), week2],
+      odds: [quote()],
+      closingOdds: [{
+        id: 'clvclose:g-week2|dk|h2h',
+        game_id: 'g-week2',
+        book: 'DraftKings',
+        market: 'h2h',
+        price_home: -150,
+        price_away: 130,
+        snapshot_at: '2025-11-16T17:50:00.000Z',
+        quoted_at: '2025-11-16T17:48:00.000Z',
+      }],
+    }, {
+      sport: 'nfl',
+      market: 'moneyline',
+      model: NFL_SELECTION_MODEL_VERSION,
+      lockRule: LOCK_RULE_T_MINUS_60,
+    })
+    const row = result.rows.find((item) => item.gameId === 'g-week2' && item.market === 'moneyline')
+    expect(row).toBeTruthy()
+    expect(row.pClose).toBeGreaterThan(0.5)
+    expect(row.pClose).toBeLessThan(0.7)
+    expect(row.brierClose).not.toBeNull()
+    expect(row.brierClose).toBeLessThan(0.4)
+    expect(row.logLossClose).toBeLessThan(1.2)
+  })
+
+  test('default morning-et lock uses 8:30 AM ET, not a T-60 quote', () => {
+    const game = upcoming()
+    const morning = morningLockDeadlineMs(game)
+    expect(morning).toBe(Date.parse('2025-11-16T13:30:00.000Z'))
+    const early = quote({
+      id: 'odd-morning',
+      ts: '2025-11-16T13:25:00.000Z',
+      quotedAt: '2025-11-16T13:20:00.000Z',
+      priceHome: -120,
+      priceAway: 100,
+    })
+    const late = quote({
+      id: 'odd-afternoon',
+      ts: '2025-11-16T17:00:00.000Z',
+      quotedAt: '2025-11-16T17:00:00.000Z',
+    })
+    const lock = pickLockTime(game, [early, late], { market: 'moneyline' })
+    expect(lock.quote.id).toBe('odd-morning')
+    expect(lock.lockAt).toBe('2025-11-16T13:30:00.000Z')
+    const t60 = pickLockTime(game, [early, late], {
+      market: 'moneyline',
+      lockRule: LOCK_RULE_T_MINUS_60,
+    })
+    expect(t60.quote.id).toBe('odd-afternoon')
+    expect(t60.lockAt).toBe(LOCK)
+  })
+
+  test('morning-et features include overnight finals after a stale quote', () => {
+    const game = upcoming()
+    const early = quote({
+      id: 'odd-stale-morning',
+      ts: '2025-11-16T12:00:00.000Z',
+      quotedAt: '2025-11-16T11:50:00.000Z',
+    })
+    const lock = pickLockTime(game, [early], { market: 'moneyline' })
+    expect(lock.quote.id).toBe('odd-stale-morning')
+    expect(lock.lockAt).toBe('2025-11-16T13:30:00.000Z')
+    const overnight = {
+      observedAt: '2025-11-16T13:00:00.000Z',
+      dataThrough: '2025-11-16T04:00:00.000Z',
+      label: 'prior_final',
+    }
+    expect(assertNoLookAhead({ ...overnight, lockAt: lock.lockAt }).ok).toBe(true)
+    expect(assertNoLookAhead({ ...overnight, lockAt: early.ts }).ok).toBe(false)
+  })
+
+  test('NHL moneyline skip guards win even when homeWin is still numeric', () => {
+    const toss = calculateNhlWinProbabilities(
+      { gamesPlayed: 20, avgPointsLast10: 3.02, avgPointsAllowedLast10: 3.0, last10Record: '10-10' },
+      { gamesPlayed: 20, avgPointsLast10: 3.01, avgPointsAllowedLast10: 3.0, last10Record: '10-10' },
+    )
+    expect(toss.ok).toBe(false)
+    expect(toss.reason).toBe(NHL_SKIP_REASONS.DEGENERATE_EQUAL_STRENGTH)
+    expect(Number.isFinite(toss.homeWin)).toBe(true)
+
+    const nhlPriors = (abbr) => {
+      const rows = []
+      for (let i = 0; i < 6; i++) {
+        const start = new Date(Date.parse('2025-10-20T17:00:00.000Z') + i * 2 * 24 * 60 * 60 * 1000)
+        const done = new Date(start.getTime() + 3 * 60 * 60 * 1000)
+        rows.push({
+          id: `g-nhl-hist-${abbr}-${i}`,
+          sport: 'nhl',
+          season: '2025',
+          date: start.toISOString(),
+          status: 'final',
+          home: { id: `NHL_${abbr}`, abbr },
+          away: { id: `NHL_OPP${abbr}${i}`, abbr: `X${i}` },
+          homeScore: 3,
+          awayScore: 2,
+          lastUpdate: done.toISOString(),
+          resultAvailableAt: done.toISOString(),
+        })
+      }
+      return rows
+    }
+    const game = {
+      id: 'g-nhl-live',
+      sport: 'nhl',
+      season: '2025',
+      date: KICKOFF,
+      status: 'final',
+      home: { id: 'NHL_ANA', abbr: 'ANA' },
+      away: { id: 'NHL_NSH', abbr: 'NSH' },
+      homeScore: 3,
+      awayScore: 2,
+      lastUpdate: '2025-11-16T21:00:00.000Z',
+      resultAvailableAt: '2025-11-16T21:00:00.000Z',
+    }
+    const result = walkForwardBacktest({
+      games: [...nhlPriors('ANA'), ...nhlPriors('NSH'), game],
+      odds: [quote({ gameId: 'g-nhl-live' })],
+      closingOdds: [quote({
+        id: 'clvclose:g-nhl-live:h2h',
+        gameId: 'g-nhl-live',
+        ts: '2025-11-16T17:50:00.000Z',
+        quotedAt: '2025-11-16T17:48:00.000Z',
+      })],
+    }, { sport: 'nhl', market: 'moneyline', lockRule: LOCK_RULE_T_MINUS_60 })
+    expect(result.rows.find((row) => row.gameId === 'g-nhl-live' && row.market === 'moneyline')).toBeUndefined()
+    expect(result.skips.some((row) => (
+      row.gameId === 'g-nhl-live'
+      && row.market === 'moneyline'
+      && row.reason === NHL_SKIP_REASONS.DEGENERATE_EQUAL_STRENGTH
+    ))).toBe(true)
   })
 })

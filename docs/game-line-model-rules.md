@@ -50,9 +50,15 @@ inputs. The close is only a **score**.
 
 Pick-lock is the decision clock for one event and one market.
 
-**Default lock:** the latest eligible quote capture that is at least
-**60 minutes** before the frozen scheduled start. If capture times tie,
-use the later quote time (`quotedAt`), then the smallest capture id.
+**Default lock (production / `morning-et`):** 8:30 AM ET on the game's
+ET calendar date, using the latest eligible quote captured at or before
+that instant. This matches `scripts/record-game-lines.js`. If 8:30 AM ET
+is after the frozen start, the event is skipped.
+
+**Optional lock (`t-minus-60`):** the latest eligible quote capture that
+is at least **60 minutes** before the frozen scheduled start. Pass
+`--lock-rule t-minus-60`. If capture times tie, use the later quote time
+(`quotedAt`), then consensus across books at that capture.
 
 A book is eligible at a capture only when:
 
@@ -183,9 +189,10 @@ Known behavior, not changed here:
   so those games also get a null total. That is documented in
   `lib/edge-nfl-nhl.js` as intended since PR #59.
 - NHL totals still convert a point difference to a 3%-per-goal edge
-  capped at 12%, **without** blending to the market over/under
-  probability. That is the same class of bug the retired NFL heuristic
-  had. Flag it in the backtest report; do not silently rewrite NHL.
+  capped at 12% in `calculateNHLEdges` (the public-edge payload).
+  Shadow picks and this harness score the logistic totals heuristic
+  instead (`nhlTotalsHeuristicProbabilities`). Over-bias calibration
+  is not fitted here — flag only; do not silently rewrite NHL.
 - Split home/away records are ignored (ESPN no longer sends them).
 
 If the walk-forward later shows a clear look-ahead in NHL, that is a
@@ -208,6 +215,9 @@ game lines.
 
 ```bash
 node scripts/backtest-game-lines.js --summary
+node scripts/backtest-game-lines.js --lock-rule t-minus-60 --sport nhl --market moneyline
+node scripts/attach-game-line-closes.js            # dry-run, counts only
+node scripts/attach-game-line-closes.js --apply    # write closeOdds
 ```
 
 Read-only. Zero Odds API credits. Prints counts, metrics by sport /

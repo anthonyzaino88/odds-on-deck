@@ -15,6 +15,9 @@
  * Every sport prints a section (edges read, picks recorded, skips by
  * reason, plus one skip line per game/market with no pick).
  * Reads EdgeSnapshot + Odds + Game only — does not call The Odds API.
+ * Pick price is median consensus across books at the latest same-timestamp
+ * capture (CLOSE_QUOTE_BOOK_ORDER ties), not the newest Odds row. Both
+ * sides and entryBook are stored (column + notes).
  * Homepage / /api/picks no longer persist on render. Run after the morning
  * odds pull (and again after scores update if you want same-day grades).
  *

@@ -49,6 +49,8 @@
     "capture:published-closes:nhl-all": "node scripts/capture-published-closes.js --nhl-all",
     "capture:published-closes:nhl-all:apply": "node scripts/capture-published-closes.js --nhl-all --apply",
     "report:published-clv": "node scripts/report-published-clv.js",
+    "attach:game-line-closes": "node scripts/attach-game-line-closes.js",
+    "attach:game-line-closes:apply": "node scripts/attach-game-line-closes.js --apply",
     "backtest:game-lines": "node scripts/backtest-game-lines.js --summary",
     "clear:bad-nfl-closes": "node scripts/clear-bad-nfl-closes.js",
     "report:shadow-nhl": "node scripts/report-shadow-nhl.js",

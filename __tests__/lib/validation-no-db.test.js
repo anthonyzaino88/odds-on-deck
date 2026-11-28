@@ -204,6 +204,42 @@ describe('recordGameLinePrediction respects the public kill switch', () => {
     expect(inserted[0].source).toBe('game_line')
   })
 
+  test('shadow insert stores entryBook and keeps both-side prices in notes', async () => {
+    const inserted = []
+    const chain = createChain()
+    chain.maybeSingle.mockResolvedValue({ data: null, error: null })
+    chain.insert.mockImplementation((payload) => {
+      inserted.push(payload)
+      return chain
+    })
+    chain.single.mockResolvedValue({ data: { id: 'pv-book' }, error: null })
+    from.mockImplementation(() => chain)
+
+    await recordGameLinePrediction({
+      gameId: 'g-nhl-1',
+      sport: 'nhl',
+      type: 'moneyline',
+      pick: 'ANA',
+      edge: 0.04,
+      odds: -110,
+      probability: 0.56,
+      marketFairProb: 0.52,
+      eligibleForPublic: false,
+      shadow: true,
+      modelVersion: 'nhl-gd-v0.2.0',
+      entryBook: 'FanDuel',
+      bookmaker: 'FanDuel',
+      priceHome: -110,
+      priceAway: -110,
+    })
+
+    expect(inserted[0].entryBook).toBe('FanDuel')
+    expect(inserted[0].notes).toMatch(/model:nhl-gd-v0.2.0/)
+    expect(inserted[0].notes).toMatch(/priceHome:-110/)
+    expect(inserted[0].notes).toMatch(/priceAway:-110/)
+    expect(inserted[0].notes).toMatch(/entryBook:FanDuel/)
+  })
+
   test('does not recreate, overwrite, or un-void an existing void row', async () => {
     const existing = {
       id: 'pv-void',

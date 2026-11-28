@@ -60,6 +60,8 @@ describe('private NFL/NHL game-line shadow track stays off public surfaces', () 
       validation.indexOf('async function findExistingGameLineRow'),
     )
     expect(validation).toMatch(/gradePendingGameLines/)
+    expect(validation).toMatch(/withAppendedCohortTag\(\s*withAppendedCohortTag\(row\.notes, SIDES_TOTALS_COHORT_TAG\),\s*'graded from final score'/)
+    expect(validation).not.toMatch(/withPreservedCohortNotes\(\s*row\.notes,\s*'graded from final score'/)
     expect(validation).toMatch(/gameLineShadowPropId/)
     expect(validation).toMatch(/isReusableShadowGameLineRow/)
     expect(persist).not.toMatch(/attachShadowGameLineCloses/)

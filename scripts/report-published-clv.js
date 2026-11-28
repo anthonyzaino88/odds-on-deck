@@ -18,9 +18,11 @@ import {
   PUBLISHED_STATS_SELECT,
   applyShadowPublishedNotesExclusion,
   filterPublishedPicks,
+  isPrivateShadowPublished,
 } from '../lib/published-picks.js'
 import { isMissingColumnError } from '../lib/grade-audit.js'
 import { summarizePublishedClv } from '../lib/closing-line.js'
+import { GAME_LINE_SOURCE, gameLineMarketType } from '../lib/game-lines.js'
 
 config({ path: '.env.local' })
 
@@ -84,7 +86,48 @@ export async function runReportPublishedClv({
   log.log(`Line-moved rows excluded from avg / % beat-close: ${summary.lineMoved}`)
   log.log('CLV is implied(close) − implied(recorded) on the same line. Positive = we beat the close.')
   log.log('Does not write. Does not call The Odds API.')
-  return { exitCode: 0, summary, published }
+
+  const gameLinePage = await paginateSupabaseSelect(() => (
+    supabase
+      .from('PropValidation')
+      .select(CLOSE_SELECT)
+      .eq('status', 'completed')
+      .eq('source', GAME_LINE_SOURCE)
+      .in('propType', ['moneyline', 'total', 'totals', 'h2h', 'ml'])
+      .order('id', { ascending: true })
+  ))
+  let gameLineGroups = []
+  if (!gameLinePage.error) {
+    const privateLines = (gameLinePage.rows || []).filter((row) => (
+      isPrivateShadowPublished(row) || String(row.sport || '').toLowerCase() === 'nhl'
+    ))
+    const grouped = new Map()
+    for (const row of privateLines) {
+      const sport = String(row.sport || 'unknown').toLowerCase()
+      const market = gameLineMarketType(row) || String(row.propType || 'line').toLowerCase()
+      const key = `${sport}:${market}`
+      if (!grouped.has(key)) grouped.set(key, [])
+      grouped.get(key).push(row)
+    }
+    gameLineGroups = [...grouped.entries()].map(([key, rows]) => {
+      const [sport, market] = key.split(':')
+      return { sport, market, summary: summarizePublishedClv(rows), n: rows.length }
+    })
+    log.log('\n📈 PRIVATE GAME-LINE CLV (not mixed into Published figures)')
+    log.log('='.repeat(60))
+    if (!gameLineGroups.length) {
+      log.log('n=0  (no private moneyline/total game-line rows with the shadow tag)')
+    }
+    for (const group of gameLineGroups) {
+      const line = formatClvSummary(group.summary).line
+      log.log(`${group.sport.toUpperCase()} ${group.market}  n=${group.n}  ${line}`)
+    }
+    log.log('Private section only. Never added to the Published headline above.')
+  } else if (!isMissingColumnError(gameLinePage.error)) {
+    log.log(`⚠️ private game-line CLV skipped: ${gameLinePage.error.message}`)
+  }
+
+  return { exitCode: 0, summary, published, gameLineGroups }
 }
 
 function invokedDirectly() {

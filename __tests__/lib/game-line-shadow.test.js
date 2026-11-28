@@ -25,6 +25,7 @@ import {
   isReusableShadowGameLineRow,
   inspectGameLineShadowSnapshot,
   isShadowGameLineRecord,
+  loadShadowGameLineClosingOdds,
   matchShadowGameLineClosingOdds,
   modelVersionFromNotes,
 } from '../../lib/game-line-shadow.js'
@@ -39,6 +40,7 @@ import {
   isSidesTotalsPick,
   filterPublicArchiveRows,
   summarizeSidesTotals,
+  withAppendedCohortTag,
   withoutPrivateShadowPublished,
 } from '../../lib/published-picks.js'
 import { inspectGameLineSnapshot } from '../../lib/picks.js'
@@ -399,6 +401,90 @@ describe('shadow notes and public exclusion', () => {
     expect(notes).not.toMatch(/auto-saved/)
     expect(modelVersionFromNotes(notes)).toBe('nfl-selection-v1.0.1')
     expect(notes).not.toMatch(NFL_REGULAR_SEASON_FINALS_NOTES_TAG)
+  })
+
+  test('re-persist keeps model: and marketProb: instead of replacing notes', () => {
+    const existing = 'cohort:sides_totals | cohort:shadow-published | model:nhl-gd-v0.2.0 | marketProb:0.5234'
+    const notes = gameLineShadowPersistNotes(existing, {
+      modelVersion: 'nhl-gd-v0.2.0',
+      marketFairProb: 0.5234,
+      entryBook: 'FanDuel',
+      priceHome: -150,
+      priceAway: 130,
+    })
+    expect(notes).toMatch(/model:nhl-gd-v0.2.0/)
+    expect(notes).toMatch(/marketProb:0.5234/)
+    expect(notes).toMatch(/priceHome:-150/)
+    expect(notes).toMatch(/priceAway:130/)
+    expect(notes).toMatch(/entryBook:FanDuel/)
+  })
+
+  test('grade notes append without dropping model: or marketProb:', () => {
+    const existing = 'cohort:sides_totals | cohort:shadow-published | model:nhl-gd-v0.2.0 | marketProb:0.5234 | priceHome:-150 | priceAway:130'
+    const graded = withAppendedCohortTag(
+      withAppendedCohortTag(existing, SIDES_TOTALS_COHORT_TAG),
+      'graded from final score',
+    )
+    expect(graded).toMatch(/model:nhl-gd-v0.2.0/)
+    expect(graded).toMatch(/marketProb:0.5234/)
+    expect(graded).toMatch(/priceHome:-150/)
+    expect(graded).toMatch(/graded from final score/)
+  })
+
+  test('consensus quote is used instead of the most recently written book', () => {
+    const game = nhlGame()
+    const edge = {
+      modelRun: 'nhl-gd-v0.2.0',
+      payload: {
+        rawModelProb: 0.58,
+        home: { gfPerGame: 3.1, gaPerGame: 2.4, gamesPlayed: 20, shrunkGd: 0.4 },
+        away: { gfPerGame: 2.6, gaPerGame: 3.0, gamesPlayed: 20, shrunkGd: -0.2 },
+      },
+    }
+    const ts = '2025-12-15T17:00:00.000Z'
+    const picks = inspectGameLineShadowSnapshot({
+      game,
+      edge,
+      oddsRows: [
+        {
+          id: 'odd-dk',
+          gameId: 'g-nhl-1',
+          book: 'DraftKings',
+          market: 'h2h',
+          priceHome: -200,
+          priceAway: 170,
+          ts,
+          quotedAt: ts,
+        },
+        {
+          id: 'odd-fd',
+          gameId: 'g-nhl-1',
+          book: 'FanDuel',
+          market: 'h2h',
+          priceHome: -110,
+          priceAway: -110,
+          ts,
+          quotedAt: ts,
+        },
+        {
+          id: 'odd-tot',
+          gameId: 'g-nhl-1',
+          book: 'FanDuel',
+          market: 'totals',
+          total: 6.5,
+          priceHome: -110,
+          priceAway: -110,
+          ts,
+          quotedAt: ts,
+        },
+      ],
+      now: NOW,
+    }).picks
+    const ml = picks.find((pick) => pick.type === 'moneyline')
+    expect(ml.entryBook).toBe('FanDuel')
+    expect(ml.priceHome).toBe(-110)
+    expect(ml.priceAway).toBe(-110)
+    expect(ml.bookmaker).toBe('FanDuel')
   })
 
   test('new NFL v1.1.0 notes carry the regular-season-finals feature tag', () => {
@@ -774,6 +860,42 @@ describe('recorder skip details and report grouping', () => {
     expect(lines.join('\n')).toMatch(/NFL moneyline/)
     expect(lines.join('\n')).toMatch(/NHL total/)
     expect(lines.join('\n')).toMatch(/Does not write/)
+  })
+})
+
+describe('loadShadowGameLineClosingOdds', () => {
+  test('pages past the PostgREST cap instead of one unpaginated select', async () => {
+    const ranges = []
+    const pageSize = 1000
+    const rows = Array.from({ length: pageSize + 3 }, (_, i) => ({
+      id: `clvclose:g-nhl-1|fd|h2h|${i}`,
+      game_id: 'g-nhl-1',
+      book: 'FanDuel',
+      market: 'h2h',
+      price_home: -110,
+      price_away: -110,
+    }))
+    const loaded = await loadShadowGameLineClosingOdds({
+      from() {
+        return {
+          select() {
+            const query = {
+              in() { return query },
+              order() { return query },
+              range(from, to) {
+                ranges.push([from, to])
+                return Promise.resolve({ data: rows.slice(from, to + 1), error: null })
+              },
+            }
+            return query
+          },
+        }
+      },
+    }, ['g-nhl-1'])
+    expect(loaded.error).toBeNull()
+    expect(loaded.rows).toHaveLength(pageSize + 3)
+    expect(ranges[0]).toEqual([0, 999])
+    expect(ranges[1]).toEqual([1000, 1999])
   })
 })
 
