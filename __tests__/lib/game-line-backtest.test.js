@@ -34,6 +34,10 @@ import {
   blendModelProbTowardMarket,
   calculateNFLSelection,
 } from '../../lib/nfl-selection-model.js'
+import {
+  NHL_SKIP_REASONS,
+  calculateNhlWinProbabilities,
+} from '../../lib/edge-nfl-nhl.js'
 import { runBacktestGameLines } from '../../scripts/backtest-game-lines.js'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -898,10 +902,92 @@ describe('close mapping, no-vig close, and scoring guards', () => {
     })
     const lock = pickLockTime(game, [early, late], { market: 'moneyline' })
     expect(lock.quote.id).toBe('odd-morning')
+    expect(lock.lockAt).toBe('2025-11-16T13:30:00.000Z')
     const t60 = pickLockTime(game, [early, late], {
       market: 'moneyline',
       lockRule: LOCK_RULE_T_MINUS_60,
     })
     expect(t60.quote.id).toBe('odd-afternoon')
+    expect(t60.lockAt).toBe(LOCK)
+  })
+
+  test('morning-et features include overnight finals after a stale quote', () => {
+    const game = upcoming()
+    const early = quote({
+      id: 'odd-stale-morning',
+      ts: '2025-11-16T12:00:00.000Z',
+      quotedAt: '2025-11-16T11:50:00.000Z',
+    })
+    const lock = pickLockTime(game, [early], { market: 'moneyline' })
+    expect(lock.quote.id).toBe('odd-stale-morning')
+    expect(lock.lockAt).toBe('2025-11-16T13:30:00.000Z')
+    const overnight = {
+      observedAt: '2025-11-16T13:00:00.000Z',
+      dataThrough: '2025-11-16T04:00:00.000Z',
+      label: 'prior_final',
+    }
+    expect(assertNoLookAhead({ ...overnight, lockAt: lock.lockAt }).ok).toBe(true)
+    expect(assertNoLookAhead({ ...overnight, lockAt: early.ts }).ok).toBe(false)
+  })
+
+  test('NHL moneyline skip guards win even when homeWin is still numeric', () => {
+    const toss = calculateNhlWinProbabilities(
+      { gamesPlayed: 20, avgPointsLast10: 3.02, avgPointsAllowedLast10: 3.0, last10Record: '10-10' },
+      { gamesPlayed: 20, avgPointsLast10: 3.01, avgPointsAllowedLast10: 3.0, last10Record: '10-10' },
+    )
+    expect(toss.ok).toBe(false)
+    expect(toss.reason).toBe(NHL_SKIP_REASONS.DEGENERATE_EQUAL_STRENGTH)
+    expect(Number.isFinite(toss.homeWin)).toBe(true)
+
+    const nhlPriors = (abbr) => {
+      const rows = []
+      for (let i = 0; i < 6; i++) {
+        const start = new Date(Date.parse('2025-10-20T17:00:00.000Z') + i * 2 * 24 * 60 * 60 * 1000)
+        const done = new Date(start.getTime() + 3 * 60 * 60 * 1000)
+        rows.push({
+          id: `g-nhl-hist-${abbr}-${i}`,
+          sport: 'nhl',
+          season: '2025',
+          date: start.toISOString(),
+          status: 'final',
+          home: { id: `NHL_${abbr}`, abbr },
+          away: { id: `NHL_OPP${abbr}${i}`, abbr: `X${i}` },
+          homeScore: 3,
+          awayScore: 2,
+          lastUpdate: done.toISOString(),
+          resultAvailableAt: done.toISOString(),
+        })
+      }
+      return rows
+    }
+    const game = {
+      id: 'g-nhl-live',
+      sport: 'nhl',
+      season: '2025',
+      date: KICKOFF,
+      status: 'final',
+      home: { id: 'NHL_ANA', abbr: 'ANA' },
+      away: { id: 'NHL_NSH', abbr: 'NSH' },
+      homeScore: 3,
+      awayScore: 2,
+      lastUpdate: '2025-11-16T21:00:00.000Z',
+      resultAvailableAt: '2025-11-16T21:00:00.000Z',
+    }
+    const result = walkForwardBacktest({
+      games: [...nhlPriors('ANA'), ...nhlPriors('NSH'), game],
+      odds: [quote({ gameId: 'g-nhl-live' })],
+      closingOdds: [quote({
+        id: 'clvclose:g-nhl-live:h2h',
+        gameId: 'g-nhl-live',
+        ts: '2025-11-16T17:50:00.000Z',
+        quotedAt: '2025-11-16T17:48:00.000Z',
+      })],
+    }, { sport: 'nhl', market: 'moneyline', lockRule: LOCK_RULE_T_MINUS_60 })
+    expect(result.rows.find((row) => row.gameId === 'g-nhl-live' && row.market === 'moneyline')).toBeUndefined()
+    expect(result.skips.some((row) => (
+      row.gameId === 'g-nhl-live'
+      && row.market === 'moneyline'
+      && row.reason === NHL_SKIP_REASONS.DEGENERATE_EQUAL_STRENGTH
+    ))).toBe(true)
   })
 })

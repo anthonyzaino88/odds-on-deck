@@ -25,6 +25,7 @@ import {
   isReusableShadowGameLineRow,
   inspectGameLineShadowSnapshot,
   isShadowGameLineRecord,
+  loadShadowGameLineClosingOdds,
   matchShadowGameLineClosingOdds,
   modelVersionFromNotes,
 } from '../../lib/game-line-shadow.js'
@@ -859,6 +860,42 @@ describe('recorder skip details and report grouping', () => {
     expect(lines.join('\n')).toMatch(/NFL moneyline/)
     expect(lines.join('\n')).toMatch(/NHL total/)
     expect(lines.join('\n')).toMatch(/Does not write/)
+  })
+})
+
+describe('loadShadowGameLineClosingOdds', () => {
+  test('pages past the PostgREST cap instead of one unpaginated select', async () => {
+    const ranges = []
+    const pageSize = 1000
+    const rows = Array.from({ length: pageSize + 3 }, (_, i) => ({
+      id: `clvclose:g-nhl-1|fd|h2h|${i}`,
+      game_id: 'g-nhl-1',
+      book: 'FanDuel',
+      market: 'h2h',
+      price_home: -110,
+      price_away: -110,
+    }))
+    const loaded = await loadShadowGameLineClosingOdds({
+      from() {
+        return {
+          select() {
+            const query = {
+              in() { return query },
+              order() { return query },
+              range(from, to) {
+                ranges.push([from, to])
+                return Promise.resolve({ data: rows.slice(from, to + 1), error: null })
+              },
+            }
+            return query
+          },
+        }
+      },
+    }, ['g-nhl-1'])
+    expect(loaded.error).toBeNull()
+    expect(loaded.rows).toHaveLength(pageSize + 3)
+    expect(ranges[0]).toEqual([0, 999])
+    expect(ranges[1]).toEqual([1000, 1999])
   })
 })
 

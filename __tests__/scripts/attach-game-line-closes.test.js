@@ -92,9 +92,8 @@ describe('attach-game-line-closes', () => {
               })
               const query = {
                 in() { return query },
-                then(onFulfilled, onRejected) {
-                  return terminal.then(onFulfilled, onRejected)
-                },
+                order() { return query },
+                range() { return terminal },
               }
               return query
             },
