@@ -32,7 +32,17 @@ export async function GET(request) {
           return NextResponse.json({ error: 'gameId required' }, { status: 400 })
         }
         const starters = await getGameStarters(gameId)
-        return NextResponse.json({ starters })
+        if (!starters) {
+          return NextResponse.json({
+            starters: null,
+            unavailable: true,
+            error: 'Lineups unavailable right now',
+          })
+        }
+        return NextResponse.json({
+          starters,
+          unavailable: Boolean(starters.unavailable),
+        })
         
       case 'injury-report':
         if (!teamId) {
