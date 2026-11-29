@@ -155,6 +155,46 @@ describe('cache behavior', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(4)
   })
 
+  test('ESPN fetches use no-store so an empty 200 is not pinned in Next Data Cache', async () => {
+    const fetchImpl = fixtureFetchImpl()
+    await getLiveTeamStarters({ id: 'NFL_19' }, {
+      fetchImpl,
+      cache: new Map(),
+      timeoutMs: 50,
+      nowImpl: () => 1,
+    })
+    expect(fetchImpl.mock.calls.length).toBeGreaterThan(0)
+    for (const [, opts] of fetchImpl.mock.calls) {
+      expect(opts.cache).toBe('no-store')
+      expect(opts.next).toBeUndefined()
+    }
+  })
+
+  test('empty ESPN 200 is retried after the short failure TTL', async () => {
+    let now = 10_000
+    const fetchImpl = jest.fn(async () => jsonResponse({ depthchart: [] }))
+    const cache = new Map()
+    const options = {
+      fetchImpl,
+      cache,
+      timeoutMs: 50,
+      failureTtlMs: 1_000,
+      nowImpl: () => now,
+    }
+    const first = await getLiveTeamStarters({ id: 'NFL_19' }, options)
+    expect(first.ok).toBe(false)
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+
+    now = 10_500
+    await getLiveTeamStarters({ id: 'NFL_19' }, options)
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+
+    now = 11_001
+    const third = await getLiveTeamStarters({ id: 'NFL_19' }, options)
+    expect(third.ok).toBe(false)
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
+  })
+
   test('does not share NYG cache with IND', async () => {
     const fetchImpl = fixtureFetchImpl()
     const cache = new Map()
