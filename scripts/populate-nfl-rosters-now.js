@@ -2,6 +2,12 @@
 
 /**
  * Populate NFL Rosters from ESPN API
+ *
+ * WARNING: fetchAndStoreNFLRosters('2025') writes NFLRosterEntry with season
+ * hardcoded to 2025 and depthOrder: 1 for every Active player. Do NOT run
+ * this as-is. Game-details starters now come from live ESPN
+ * (lib/nfl-live-starters.js) and never read this table. A current-season
+ * refresh with real depth order needs a dry run and owner approval.
  */
 
 import { config } from 'dotenv'
