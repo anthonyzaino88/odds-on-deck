@@ -670,6 +670,19 @@ describe('same-line close attach from ClosingOdds', () => {
     expect(totalClose.odds).toBe(-115)
     expect(matchShadowGameLineClosingOdds({ ...totalPick, threshold: 47.5 }, rows, game).odds).toBe(-110)
     expect(matchShadowGameLineClosingOdds(mlPick, rows, game).odds).toBe(-120)
+    expect(matchShadowGameLineClosingOdds({ ...totalPick, threshold: 41.5 }, rows, game)).toBeNull()
+    const nearest = matchShadowGameLineClosingOdds(
+      { ...totalPick, threshold: 41.5 },
+      rows,
+      game,
+      { allowNearest: true },
+    )
+    expect(nearest).toMatchObject({
+      matchKind: 'nearest_line',
+      sameLine: false,
+      threshold: 44.5,
+      odds: -115,
+    })
   })
 
   test('dry-run attach does not write', async () => {
@@ -711,6 +724,51 @@ describe('same-line close attach from ClosingOdds', () => {
     expect(attached[0].closeOppositeOdds).toBe(-110)
     expect(attached[0].closeMatchKind).toBe('same_line')
     expect(updates).toEqual([])
+  })
+
+  test('attach leaves a moved total empty until allowNearest is on', async () => {
+    const pick = {
+      id: 'pv-moved',
+      gameIdRef: 'g-nfl-1',
+      source: 'game_line',
+      propType: 'total',
+      prediction: 'over',
+      threshold: 41.5,
+      odds: -110,
+      notes: `${SIDES_TOTALS_COHORT_TAG} | ${SHADOW_PUBLISHED_COHORT_TAG}`,
+    }
+    const rows = [{
+      id: 'clvclose:g-nfl-1|fd|totals',
+      game_id: 'g-nfl-1',
+      book: 'FanDuel',
+      market: 'totals',
+      price_home: -110,
+      price_away: -105,
+      total: 44.5,
+    }]
+    const games = [{ id: 'g-nfl-1', home: { abbr: 'KC' }, away: { abbr: 'DEN' } }]
+    const exact = await attachShadowGameLineCloses({
+      supabase: { from() { throw new Error('exact miss must not write') } },
+      picks: [pick],
+      closingOddsRows: rows,
+      games,
+      apply: false,
+      log: { log() {}, error() {} },
+    })
+    expect(exact).toEqual([])
+    const nearest = await attachShadowGameLineCloses({
+      supabase: { from() { throw new Error('dry-run must not write') } },
+      picks: [pick],
+      closingOddsRows: rows,
+      games,
+      apply: false,
+      allowNearest: true,
+      log: { log() {}, error() {} },
+    })
+    expect(nearest).toHaveLength(1)
+    expect(nearest[0].closeMatchKind).toBe('nearest_line')
+    expect(nearest[0].closeLine).toBe(44.5)
+    expect(nearest[0].closeOdds).toBe(-105)
   })
 })
 

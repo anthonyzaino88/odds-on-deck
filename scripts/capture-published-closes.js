@@ -1810,6 +1810,7 @@ check, plus planned credits. CALLS_USED=<n> / CREDITS_USED=<n>.`)
           games: shadowGames || [],
           now: nowFn(),
           apply: args.apply,
+          allowNearest: CLOSE_CAPTURE_PASS_NEAR_START,
           log,
         })
         log.log(`  shadow game-line closes attached=${attached.length}`)

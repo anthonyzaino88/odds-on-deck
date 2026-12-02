@@ -134,9 +134,11 @@ export async function runBackfillClvLadder({
   let skippedNoOpposite = 0
   for (const pick of picks) {
     const game = gamesById.get(String(pick.gameIdRef)) || null
-    const quote = matchShadowGameLineClosingOdds(pick, closing.rows || [], game)
-    const patch = quote ? closeCapturePayload(quote) : null
-    if (!patch || patch.closeOppositeOdds == null) {
+    const quote = matchShadowGameLineClosingOdds(pick, closing.rows || [], game, {
+      allowNearest: false,
+    })
+    const patch = quote?.sameLine ? closeCapturePayload(quote) : null
+    if (!patch || patch.closeOppositeOdds == null || patch.closeMatchKind !== 'same_line') {
       skippedNoOpposite += 1
       continue
     }
@@ -147,7 +149,7 @@ export async function runBackfillClvLadder({
       .update({
         closeOppositeOdds: patch.closeOppositeOdds,
         closeOppositeNumBooks: patch.closeOppositeNumBooks,
-        closeMatchKind: patch.closeMatchKind,
+        closeMatchKind: 'same_line',
       })
       .eq('id', pick.id)
       .is('closeOppositeOdds', null)

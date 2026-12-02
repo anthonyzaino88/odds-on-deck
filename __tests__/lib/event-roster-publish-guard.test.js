@@ -11,6 +11,7 @@ function createChain(result = { data: null, error: null }) {
   chain.gte = jest.fn(passthrough)
   chain.order = jest.fn(passthrough)
   chain.limit = jest.fn(passthrough)
+  chain.range = jest.fn(passthrough)
   chain.ilike = jest.fn(passthrough)
   chain.not = jest.fn(passthrough)
   chain.maybeSingle = jest.fn(async () => result)
