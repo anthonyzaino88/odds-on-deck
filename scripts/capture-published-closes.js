@@ -1798,7 +1798,7 @@ check, plus planned credits. CALLS_USED=<n> / CREDITS_USED=<n>.`)
         const { data: shadowGames } = await supabase
           .from('Game')
           .select(`
-          id, date, sport,
+          id, date, sport, status,
           home:Team!Game_homeId_fkey(abbr),
           away:Team!Game_awayId_fkey(abbr)
         `)

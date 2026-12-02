@@ -44,6 +44,7 @@ import {
   withoutPrivateShadowPublished,
 } from '../../lib/published-picks.js'
 import { inspectGameLineSnapshot } from '../../lib/picks.js'
+import { CLOSE_CAPTURE_PASS_NEAR_START } from '../../lib/closing-line.js'
 import {
   formatGameLineShadowGroup,
   groupGameLineShadowPicks,
@@ -769,6 +770,66 @@ describe('same-line close attach from ClosingOdds', () => {
     expect(nearest[0].closeMatchKind).toBe('nearest_line')
     expect(nearest[0].closeLine).toBe(44.5)
     expect(nearest[0].closeOdds).toBe(-105)
+  })
+
+  test('near-start token needs game status + T−10 window before stamping nearest', async () => {
+    const pick = {
+      id: 'pv-near',
+      gameIdRef: 'g-nfl-1',
+      source: 'game_line',
+      propType: 'total',
+      prediction: 'over',
+      threshold: 41.5,
+      odds: -110,
+      notes: `${SIDES_TOTALS_COHORT_TAG} | ${SHADOW_PUBLISHED_COHORT_TAG}`,
+    }
+    const rows = [{
+      id: 'clvclose:g-nfl-1|fd|totals',
+      game_id: 'g-nfl-1',
+      book: 'FanDuel',
+      market: 'totals',
+      price_home: -110,
+      price_away: -105,
+      total: 44.5,
+    }]
+    const now = new Date('2026-07-15T22:00:00.000Z')
+    const run = (game) => attachShadowGameLineCloses({
+      supabase: { from() { throw new Error('dry-run must not write') } },
+      picks: [pick],
+      closingOddsRows: rows,
+      games: [game],
+      now,
+      apply: false,
+      allowNearest: CLOSE_CAPTURE_PASS_NEAR_START,
+      log: { log() {}, error() {} },
+    })
+    const teams = { home: { abbr: 'KC' }, away: { abbr: 'DEN' } }
+    expect(await run({
+      id: 'g-nfl-1',
+      date: '2026-07-15T22:08:00.000Z',
+      ...teams,
+    })).toEqual([])
+    expect(await run({
+      id: 'g-nfl-1',
+      date: '2026-07-15T22:08:00.000Z',
+      status: 'in_progress',
+      ...teams,
+    })).toEqual([])
+    expect(await run({
+      id: 'g-nfl-1',
+      date: '2026-07-15T22:30:00.000Z',
+      status: 'scheduled',
+      ...teams,
+    })).toEqual([])
+    const nearStart = await run({
+      id: 'g-nfl-1',
+      date: '2026-07-15T22:08:00.000Z',
+      status: 'scheduled',
+      ...teams,
+    })
+    expect(nearStart).toHaveLength(1)
+    expect(nearStart[0].closeMatchKind).toBe('nearest_line')
+    expect(nearStart[0].closeLine).toBe(44.5)
   })
 })
 

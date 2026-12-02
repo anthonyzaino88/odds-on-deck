@@ -33,6 +33,7 @@ describe('Published props are recorded when they clear the bar', () => {
     expect(validationSrc).toMatch(/loadOppositePropCacheRows/)
     expect(validationSrc).toMatch(/attachOppositeQuotesToProp/)
     expect(validationSrc).toMatch(/isFreshOppositeCacheRow/)
+    expect(validationSrc).toMatch(/loadOppositePropCacheRows[\s\S]{0,900}\.order\('id', \{ ascending: true \}\)/)
     expect(validationSrc).toMatch(/findOppositePublishedValidation/)
     expect(validationSrc).toMatch(/isPublishedCohort/)
     expect(validationSrc).toMatch(/isShadowPublishedCohort/)
