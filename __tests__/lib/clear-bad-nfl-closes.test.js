@@ -159,6 +159,9 @@ describe('moved NFL close selection', () => {
       closeBook: null,
       closeNumBooks: null,
       closeCapturedAt: null,
+      closeOppositeOdds: null,
+      closeOppositeNumBooks: null,
+      closeMatchKind: null,
     })
     expect(Object.keys(clearBadNflClosesPayload()).sort()).toEqual([...CLOSE_ODDS_FIELDS].sort())
   })

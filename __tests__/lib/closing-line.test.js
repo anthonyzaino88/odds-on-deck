@@ -637,6 +637,8 @@ describe('quote matching', () => {
       numBooks: 2,
       bestOdds: -108,
       bestBook: 'DraftKings',
+      oppositeOdds: -105,
+      matchKind: 'same_line',
     })
   })
 
@@ -932,6 +934,9 @@ describe('close write payload and missing-column retry', () => {
       closeBook: 'DraftKings',
       closeNumBooks: 2,
       closeCapturedAt: '2026-07-15T22:50:00.000Z',
+      closeOppositeOdds: null,
+      closeOppositeNumBooks: null,
+      closeMatchKind: 'same_line',
     })
   })
 
@@ -953,6 +958,31 @@ describe('close write payload and missing-column retry', () => {
     expect(withoutCloseOddsFields({ status: 'pending', closeOdds: 110 })).toEqual({
       status: 'pending',
     })
+  })
+
+  test('retries without opposite-close columns while keeping closeOdds', async () => {
+    const payloads = []
+    const result = await updateWithOptionalCloseOdds(async (payload) => {
+      payloads.push(payload)
+      if (payload.closeOppositeOdds !== undefined) {
+        return { error: { code: 'PGRST204', message: "Could not find the 'closeOppositeOdds' column" } }
+      }
+      return { data: payload, error: null }
+    }, closeCapturePayload({
+      odds: -108,
+      threshold: 0.5,
+      book: 'DK',
+      numBooks: 1,
+      oppositeOdds: -105,
+      oppositeNumBooks: 1,
+    }))
+
+    expect(payloads).toHaveLength(2)
+    expect(payloads[0].closeOdds).toBe(-108)
+    expect(payloads[0].closeOppositeOdds).toBe(-105)
+    expect(payloads[1].closeOdds).toBe(-108)
+    expect(payloads[1].closeOppositeOdds).toBeUndefined()
+    expect(result.error).toBeNull()
   })
 
   test('does not retry a real write error', async () => {

@@ -977,6 +977,7 @@ describe('toPublishedValidationFields', () => {
       numBooks: 4,
       entryBook: 'DraftKings',
     })
+    expect(fields.entryMedianOdds).toBeUndefined()
     expect(fields.source).not.toBe('game_line')
     expect(publishedPropId({ propId: 'yelich-tb-15' })).toBe('yelich-tb-15')
     expect(canonicalPlayerPropCacheId({
@@ -994,6 +995,35 @@ describe('toPublishedValidationFields', () => {
       prediction: 'Over',
     })).toBe('DAL_at_PHI_2026-11-08-Jalen Hurts-player_pass_yds_alternate-224.5-over')
     expect(publishedPropId({ playerName: 'Jalen Hurts' })).toMatch(/^pub-/)
+  })
+
+  test('stores an entry ladder from already-fetched quotes without imputing a missing opposite', () => {
+    const fields = toPublishedValidationFields({
+      propId: 'yelich-tb-15',
+      gameId: 'game-1',
+      playerName: 'Christian Yelich',
+      type: 'batter_total_bases',
+      pick: 'over',
+      threshold: 1.5,
+      odds: 188,
+      edge: 0.06,
+      qualityScore: 42,
+      sport: 'mlb',
+      projection: 1.8,
+      bookmaker: 'DraftKings',
+      quotes: [
+        { book: 'DraftKings', american: 188, lastUpdate: '2026-11-04T12:00:00.000Z' },
+        { book: 'FanDuel', american: 170, lastUpdate: '2026-11-04T12:00:00.000Z' },
+      ],
+      quoteUpdatedAt: '2026-11-04T12:00:00.000Z',
+    })
+    expect(fields.odds).toBe(188)
+    expect(fields.entryBestOdds).toBe(188)
+    expect(fields.entryBestBook).toBe('DraftKings')
+    expect(fields.entryMedianOdds).toBe(170)
+    expect(fields.entryOppMedianOdds).toBeNull()
+    expect(fields.entryLadderNumBooks).toBe(2)
+    expect(fields.entryLadderCapturedAt).toBe('2026-11-04T12:00:00.000Z')
   })
 
   test('appends availability flags onto Published notes without changing the cohort', () => {

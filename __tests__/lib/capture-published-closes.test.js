@@ -1891,6 +1891,51 @@ describe('runCapturePublishedCloses', () => {
     expect(log.lines.join('\n')).toMatch(/no quote pv-stafford/)
   })
 
+  test('near-start pass stamps the nearest line when the exact line is gone', async () => {
+    const updates = []
+    const log = memoryLog()
+    const result = await runCapturePublishedCloses({
+      argv: ['--apply'],
+      now: new Date('2026-07-15T23:02:00.000Z'),
+      createClient: () => mockClient({
+        picks: [publishedPick({
+          threshold: 1.5,
+        })],
+        updates,
+      }),
+      fetchEventOdds: async () => ({
+        data: {
+          commence_time: '2026-07-15T23:10:00.000Z',
+          bookmakers: [{
+            title: 'FanDuel',
+            last_update: '2026-07-15T23:01:00.000Z',
+            markets: [{
+              key: 'batter_hits',
+              last_update: '2026-07-15T23:01:00.000Z',
+              outcomes: [
+                { name: 'Over', description: 'Vinnie Pasquantino', point: 0.5, price: -115 },
+                { name: 'Under', description: 'Vinnie Pasquantino', point: 0.5, price: -105 },
+              ],
+            }],
+          }],
+        },
+        quota: { remaining: 18000, used: 2000 },
+      }),
+      probeQuota: async () => ({ remaining: 9000, used: 1, last: 0 }),
+      apiKey: 'test-key',
+      log,
+    })
+    expect(result.captureJobs?.[0]?.pass).toBe('near-start')
+    expect(result.updates).toHaveLength(1)
+    expect(result.updates[0]).toMatchObject({
+      closeOdds: -115,
+      closeLine: 0.5,
+      closeMatchKind: 'nearest_line',
+      closeOppositeOdds: -105,
+    })
+    expect(log.lines.join('\n')).toMatch(/line moved pv-vinnie/)
+  })
+
   test('budget floor probes /v4/sports first then skips paid calls and exits 0', async () => {
     const fetchEventOdds = jest.fn()
     const log = memoryLog()

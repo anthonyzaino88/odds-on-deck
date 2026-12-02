@@ -485,6 +485,10 @@ describe('shadow notes and public exclusion', () => {
     expect(ml.priceHome).toBe(-110)
     expect(ml.priceAway).toBe(-110)
     expect(ml.bookmaker).toBe('FanDuel')
+    expect(ml.entryMedianOdds).toBe(-110)
+    expect(ml.entryOppMedianOdds).toBe(-110)
+    expect(ml.entryLadderNumBooks).toBe(2)
+    expect(ml.entryLadderCapturedAt).toBe(ts)
   })
 
   test('new NFL v1.1.0 notes carry the regular-season-finals feature tag', () => {
@@ -704,6 +708,8 @@ describe('same-line close attach from ClosingOdds', () => {
     expect(attached).toHaveLength(1)
     expect(attached[0].dryRun).toBe(true)
     expect(attached[0].closeOdds).toBe(-105)
+    expect(attached[0].closeOppositeOdds).toBe(-110)
+    expect(attached[0].closeMatchKind).toBe('same_line')
     expect(updates).toEqual([])
   })
 })
