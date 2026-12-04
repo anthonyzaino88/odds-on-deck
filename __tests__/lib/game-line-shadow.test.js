@@ -44,6 +44,7 @@ import {
   withoutPrivateShadowPublished,
 } from '../../lib/published-picks.js'
 import { inspectGameLineSnapshot } from '../../lib/picks.js'
+import { CLOSE_CAPTURE_PASS_NEAR_START } from '../../lib/closing-line.js'
 import {
   formatGameLineShadowGroup,
   groupGameLineShadowPicks,
@@ -485,6 +486,10 @@ describe('shadow notes and public exclusion', () => {
     expect(ml.priceHome).toBe(-110)
     expect(ml.priceAway).toBe(-110)
     expect(ml.bookmaker).toBe('FanDuel')
+    expect(ml.entryMedianOdds).toBe(-110)
+    expect(ml.entryOppMedianOdds).toBe(-110)
+    expect(ml.entryLadderNumBooks).toBe(2)
+    expect(ml.entryLadderCapturedAt).toBe(ts)
   })
 
   test('new NFL v1.1.0 notes carry the regular-season-finals feature tag', () => {
@@ -666,6 +671,19 @@ describe('same-line close attach from ClosingOdds', () => {
     expect(totalClose.odds).toBe(-115)
     expect(matchShadowGameLineClosingOdds({ ...totalPick, threshold: 47.5 }, rows, game).odds).toBe(-110)
     expect(matchShadowGameLineClosingOdds(mlPick, rows, game).odds).toBe(-120)
+    expect(matchShadowGameLineClosingOdds({ ...totalPick, threshold: 41.5 }, rows, game)).toBeNull()
+    const nearest = matchShadowGameLineClosingOdds(
+      { ...totalPick, threshold: 41.5 },
+      rows,
+      game,
+      { allowNearest: true },
+    )
+    expect(nearest).toMatchObject({
+      matchKind: 'nearest_line',
+      sameLine: false,
+      threshold: 44.5,
+      odds: -115,
+    })
   })
 
   test('dry-run attach does not write', async () => {
@@ -704,7 +722,114 @@ describe('same-line close attach from ClosingOdds', () => {
     expect(attached).toHaveLength(1)
     expect(attached[0].dryRun).toBe(true)
     expect(attached[0].closeOdds).toBe(-105)
+    expect(attached[0].closeOppositeOdds).toBe(-110)
+    expect(attached[0].closeMatchKind).toBe('same_line')
     expect(updates).toEqual([])
+  })
+
+  test('attach leaves a moved total empty until allowNearest is on', async () => {
+    const pick = {
+      id: 'pv-moved',
+      gameIdRef: 'g-nfl-1',
+      source: 'game_line',
+      propType: 'total',
+      prediction: 'over',
+      threshold: 41.5,
+      odds: -110,
+      notes: `${SIDES_TOTALS_COHORT_TAG} | ${SHADOW_PUBLISHED_COHORT_TAG}`,
+    }
+    const rows = [{
+      id: 'clvclose:g-nfl-1|fd|totals',
+      game_id: 'g-nfl-1',
+      book: 'FanDuel',
+      market: 'totals',
+      price_home: -110,
+      price_away: -105,
+      total: 44.5,
+    }]
+    const games = [{ id: 'g-nfl-1', home: { abbr: 'KC' }, away: { abbr: 'DEN' } }]
+    const exact = await attachShadowGameLineCloses({
+      supabase: { from() { throw new Error('exact miss must not write') } },
+      picks: [pick],
+      closingOddsRows: rows,
+      games,
+      apply: false,
+      log: { log() {}, error() {} },
+    })
+    expect(exact).toEqual([])
+    const nearest = await attachShadowGameLineCloses({
+      supabase: { from() { throw new Error('dry-run must not write') } },
+      picks: [pick],
+      closingOddsRows: rows,
+      games,
+      apply: false,
+      allowNearest: true,
+      log: { log() {}, error() {} },
+    })
+    expect(nearest).toHaveLength(1)
+    expect(nearest[0].closeMatchKind).toBe('nearest_line')
+    expect(nearest[0].closeLine).toBe(44.5)
+    expect(nearest[0].closeOdds).toBe(-105)
+  })
+
+  test('near-start token needs game status + T−10 window before stamping nearest', async () => {
+    const pick = {
+      id: 'pv-near',
+      gameIdRef: 'g-nfl-1',
+      source: 'game_line',
+      propType: 'total',
+      prediction: 'over',
+      threshold: 41.5,
+      odds: -110,
+      notes: `${SIDES_TOTALS_COHORT_TAG} | ${SHADOW_PUBLISHED_COHORT_TAG}`,
+    }
+    const rows = [{
+      id: 'clvclose:g-nfl-1|fd|totals',
+      game_id: 'g-nfl-1',
+      book: 'FanDuel',
+      market: 'totals',
+      price_home: -110,
+      price_away: -105,
+      total: 44.5,
+    }]
+    const now = new Date('2026-07-15T22:00:00.000Z')
+    const run = (game) => attachShadowGameLineCloses({
+      supabase: { from() { throw new Error('dry-run must not write') } },
+      picks: [pick],
+      closingOddsRows: rows,
+      games: [game],
+      now,
+      apply: false,
+      allowNearest: CLOSE_CAPTURE_PASS_NEAR_START,
+      log: { log() {}, error() {} },
+    })
+    const teams = { home: { abbr: 'KC' }, away: { abbr: 'DEN' } }
+    expect(await run({
+      id: 'g-nfl-1',
+      date: '2026-07-15T22:08:00.000Z',
+      ...teams,
+    })).toEqual([])
+    expect(await run({
+      id: 'g-nfl-1',
+      date: '2026-07-15T22:08:00.000Z',
+      status: 'in_progress',
+      ...teams,
+    })).toEqual([])
+    expect(await run({
+      id: 'g-nfl-1',
+      date: '2026-07-15T22:30:00.000Z',
+      status: 'scheduled',
+      ...teams,
+    })).toEqual([])
+    const nearStart = await run({
+      id: 'g-nfl-1',
+      date: '2026-07-15T22:08:00.000Z',
+      status: 'scheduled',
+      ...teams,
+    })
+    expect(nearStart).toHaveLength(1)
+    expect(nearStart[0].closeMatchKind).toBe('nearest_line')
+    expect(nearStart[0].closeLine).toBe(44.5)
   })
 })
 

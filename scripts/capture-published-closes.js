@@ -148,6 +148,7 @@ import {
   loadExistingClosingOdds,
   marketsForCaptureJob,
   matchClosingQuote,
+  matchClosingQuoteOrNearest,
   nhlGameLineMarkets,
   matchSportOddsEvents,
   oddsApiSportKey,
@@ -1518,10 +1519,21 @@ check, plus planned credits. CALLS_USED=<n> / CREDITS_USED=<n>.`)
 
     const quotes = flattenEventOddsQuotes(payload.data)
     for (const pick of job.picks) {
-      const quote = matchClosingQuote(pick, quotes)
+      const quote = overwrite
+        ? matchClosingQuoteOrNearest(pick, quotes)
+        : matchClosingQuote(pick, quotes)
       if (!quote) {
         log.log(`  no quote ${pick.id} ${pick.playerName} ${pick.propType}`)
         continue
+      }
+      if (quote.missingOpposite) {
+        log.log(`  no opposite close ${pick.id} ${pick.playerName} ${pick.propType} (stored null)`)
+      }
+      if (quote.matchKind === 'nearest_line') {
+        log.log(
+          `  line moved ${pick.id} ${pick.playerName} recorded ${pick.threshold} `
+          + `→ nearest close ${quote.threshold}`,
+        )
       }
       const liveSkip = overwrite
         ? shouldSkipLiveCloseOverwrite({ payload: payload.data, quote, now: nowFn() })
@@ -1786,7 +1798,7 @@ check, plus planned credits. CALLS_USED=<n> / CREDITS_USED=<n>.`)
         const { data: shadowGames } = await supabase
           .from('Game')
           .select(`
-          id, date, sport,
+          id, date, sport, status,
           home:Team!Game_homeId_fkey(abbr),
           away:Team!Game_awayId_fkey(abbr)
         `)
@@ -1798,6 +1810,7 @@ check, plus planned credits. CALLS_USED=<n> / CREDITS_USED=<n>.`)
           games: shadowGames || [],
           now: nowFn(),
           apply: args.apply,
+          allowNearest: CLOSE_CAPTURE_PASS_NEAR_START,
           log,
         })
         log.log(`  shadow game-line closes attached=${attached.length}`)

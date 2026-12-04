@@ -466,6 +466,21 @@ model PropValidation {
   timestamp       DateTime @default(now())
   completedAt     DateTime?
   notes           String?
+
+  // CLV entry ladder + two-sided close (scripts/migrations/015_clv_entry_ladder.sql).
+  // Apply SQL manually. Nullable so existing rows and pre-015 code keep working.
+  // 007 close scalars and the 010 entry-book column stay SQL-only so
+  // findMany without select does not request them on a pre-migration database.
+  entryBestOdds          Int?
+  entryBestBook          String?
+  entryMedianOdds        Int?
+  entryOppBestOdds       Int?
+  entryOppMedianOdds     Int?
+  entryLadderNumBooks    Int?
+  entryLadderCapturedAt  DateTime?
+  closeOppositeOdds      Int?
+  closeOppositeNumBooks  Int?
+  closeMatchKind         String? // "same_line" | "nearest_line"
   
   @@map("PropValidation")
 }

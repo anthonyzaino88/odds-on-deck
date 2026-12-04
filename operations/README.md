@@ -590,8 +590,14 @@ Preview (no Odds API, no writes):
 node scripts/capture-published-closes.js --dry-run
 ```
 
-Read-only CLV (same-line only; line-moved rows are excluded):
+Read-only CLV (never writes, never calls The Odds API):
 `node scripts/report-published-clv.js`
+
+Prints three metrics: market-movement (no-vig median vs no-vig close),
+line-shopping (best entry vs median entry), and legacy best-price vs
+median close (one-sided). Line-moved rows stay in the report with count
+and result. Post-start closes are flagged and excluded. Pre-ladder rows
+print `n/a (pre-ladder)` and are never imputed.
 
 Line-moved NFL closes (closeLine != recorded threshold) can be listed
 with `node scripts/clear-bad-nfl-closes.js --date YYYY-MM-DD` (dry-run
@@ -599,9 +605,11 @@ default). `--apply` writes a JSONL backup then nulls the close fields.
 Do **not** run `--apply` against production. Refused in CI / hosted prod.
 
 Capture now requests each prop's matching `*_alternate` market on the
-same event-odds call (credits = markets × regions) and matches only the
-exact recorded line. Missing exact-line quotes stay empty for a later
-retry. Consensus close is the median book on that line, not max juice.
+same event-odds call (credits = markets × regions). Exact line first;
+when the recorded line is gone the nearest remaining line is stamped
+and marked `closeMatchKind=nearest_line`. Consensus close is the median
+book on that line, not max juice. Opposite-side median is stored from
+the same payload (null if that side is missing). No extra Odds API calls.
 
 ### During Games (Every 15-30 min)
 ```bash

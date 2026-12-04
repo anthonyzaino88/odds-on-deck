@@ -38,16 +38,17 @@ function gradedPublished(overrides = {}) {
 }
 
 function mockClient({ rows = [], error = null, fallbackRows = null } = {}) {
-  let selectCount = 0
   return {
-    from() {
+    from(table) {
       return {
         select(cols) {
-          selectCount += 1
-          const useFallback = error && fallbackRows && !String(cols).includes('closeOdds')
+          const wantsClose = String(cols).includes('closeOdds')
+          const useFallback = error && fallbackRows && !wantsClose
           const terminal = Promise.resolve({
-            data: useFallback ? fallbackRows : (error && selectCount === 1 ? null : rows),
-            error: error && selectCount === 1 && String(cols).includes('closeOdds') ? error : null,
+            data: table === 'Game'
+              ? []
+              : (useFallback ? fallbackRows : (error && wantsClose ? null : rows)),
+            error: error && wantsClose && table !== 'Game' ? error : null,
           })
           const query = {
             eq() { return query },
@@ -84,8 +85,9 @@ describe('formatClvSummary', () => {
     expect(formatted.avg).toBe('+2.15pp')
     expect(formatted.beat).toBe('62.5%')
     expect(formatted.line).toMatch(/8 same-line close \/ 10 Published/)
+    expect(formatted.line).toMatch(/legacy best-price vs median close \(one-sided\)/)
     expect(formatted.line).toMatch(/beat close 62.5%/)
-    expect(formatted.line).toMatch(/line-moved excluded: 2/)
+    expect(formatted.details.join('\n')).toMatch(/line moved: 2/)
   })
 })
 

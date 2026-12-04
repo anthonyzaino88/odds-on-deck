@@ -76,6 +76,7 @@ next-env.d.ts
 
 # Local one-off scripts under scripts/ — keep the tracked ops scripts committable
 /scripts/backfill-*.js
+!/scripts/backfill-clv-ladder.js
 /scripts/check-*.js
 !/scripts/check-pending-parlays.js
 /scripts/find-*.js

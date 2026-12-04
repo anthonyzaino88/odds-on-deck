@@ -70,7 +70,7 @@ describe('line shopping must not change CLV math', () => {
   test('Prisma PropValidation still omits entryBook; SQL 010 adds it', () => {
     const schema = readFileSync(join(process.cwd(), 'prisma/schema.prisma'), 'utf8')
     const model = schema.slice(schema.indexOf('model PropValidation'), schema.indexOf('model MockPropValidation'))
-    expect(model).not.toMatch(/entryBook/)
+    expect(model).not.toMatch(/^\s+entryBook\s+/m)
     const validationSrc = readFileSync(join(process.cwd(), 'lib/validation.js'), 'utf8')
     expect(validationSrc).toMatch(/writeWithOptionalEntryBook/)
     const publishedSrc = readFileSync(join(process.cwd(), 'lib/published-picks.js'), 'utf8')
