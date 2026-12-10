@@ -1124,11 +1124,17 @@ function printJson(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`)
 }
 
+export function usageFileDayKey(file) {
+  const base = path.basename(String(file || ''), path.extname(String(file || '')))
+  const match = /(\d{4}-\d{2}-\d{2})$/.exec(base)
+  return match ? match[1] : base
+}
+
 export function writeUsageFile(file, { callsUsed = 0, cap = DEFAULT_CALL_CAP, runId = '', day = '' } = {}) {
   const used = Math.max(0, Math.floor(Number(callsUsed) || 0))
   const nextCap = Math.max(0, Math.floor(Number(cap) || 0))
   const run = String(runId || '')
-  const fileDay = path.basename(file, path.extname(file))
+  const fileDay = usageFileDayKey(file)
   if (String(day || '') !== '' && fileDay !== String(day)) {
     const mismatch = new Error('usage write did not land')
     mismatch.reason = 'day'
@@ -1247,7 +1253,7 @@ function runCli(argv) {
     const runId = readFlag(rest, '--run') || ''
     if (!file || calls == null || cap == null) failClosed('missing usage fields')
     if (!/^\d+$/.test(calls) || !/^\d+$/.test(cap)) failClosed('usage fields must be integers')
-    if (day != null && path.basename(file, path.extname(file)) !== day) failClosed('usage day mismatch')
+    if (day != null && usageFileDayKey(file) !== day) failClosed('usage day mismatch')
     if (runId && !/^[A-Za-z0-9_-]+$/.test(runId)) failClosed('usage run id rejected')
     try {
       writeUsageFile(file, { callsUsed: Number(calls), cap: Number(cap), runId, day: day || '' })
@@ -1295,7 +1301,7 @@ function runCli(argv) {
       cap: Number(cap),
       day,
       runId,
-      fileDay: path.basename(file, path.extname(file)),
+      fileDay: usageFileDayKey(file),
     }))
     return
   }
@@ -1365,13 +1371,13 @@ function runCli(argv) {
       if (!usageFile) failClosed('missing --usage-file')
       const runId = readFlag(rest, '--run') || ''
       const day = readFlag(rest, '--day')
-      if (day != null && path.basename(usageFile, path.extname(usageFile)) !== day) {
+      if (day != null && usageFileDayKey(usageFile) !== day) {
         failClosed('usage day mismatch')
       }
       if (runId && !/^[A-Za-z0-9_-]+$/.test(runId)) failClosed('usage run id rejected')
       const totalCalls = Number(callsUsed) + summary.recordedCalls
       const nextCap = Number(cap)
-      const fileDay = path.basename(usageFile, path.extname(usageFile))
+      const fileDay = usageFileDayKey(usageFile)
       try {
         writeUsageFile(usageFile, {
           callsUsed: totalCalls,

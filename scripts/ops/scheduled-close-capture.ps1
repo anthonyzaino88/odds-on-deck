@@ -4,10 +4,12 @@
   One NFL and NHL close-capture pass for the Windows ops laptop.
 
 .DESCRIPTION
-  Runs from the repo root. Requires the Windows time zone Eastern
-  Standard Time. Skips ET minutes 05-15, and also skips fires outside
-  Sunday 09-23, Saturday 12-23, and Monday-Friday 18-23, or off the
-  :04/:16/:26/:36/:46/:56 minute grid.
+  Runs from the repo root. Skips ET minutes 05-15 unless
+  -NflKickoffOverride is set. The old Sunday/Saturday/weekday hour
+  grid is replaced by a start-times gate: run only if a game in
+  -StartTimesPath starts within the next 40 minutes. A missing,
+  unreadable, or stale-day start-times file is START_TIMES_MISSING
+  and the run continues.
 
   Holds a file lock so two runs cannot overlap. A node PID stored in
   that lock is stopped if it is still alive, and the Node child is
@@ -18,30 +20,115 @@
   Dry-runs first. Applies at most once, with --max-calls at most 10
   and --max-credits 150. Never retries.
 
-  Daily usage is .local/clv-capture-calls/YYYY-MM-DD.txt (ET). Line 1 is
-  calls used. Line 2 is cap=N (default 20). When remaining is 0 and the
-  dry run still plans calls, the cap goes up by 20, but not past the
-  hard ceiling (default 80, CLOSE_CAPTURE_CALL_CEILING). An empty or
-  corrupt usage file is an error. Writes go to a temp file and rename
-  into place. A YYYY-MM-DD.pending marker is written under the repo,
-  or %LOCALAPPDATA%\OddsOnDeck when that write fails, immediately
-  before the apply. It is removed when that apply is verified, and
-  also on any exit that made no paid call. Later runs make no calls
-  while either pending marker exists. The run exits non-zero even
-  when both marker writes fail.
+  Daily usage defaults to admin\inbox\capture-usage-YYYY-MM-DD.txt
+  (ET). Line 1 is calls used. Line 2 is cap=N (default -BaseCap 20).
+  When remaining is 0 and an apply is needed, the cap goes up by 20
+  if a game starts within 40 minutes (or an NFL game is in the
+  20:11-20:20 ET window in override mode). No ceiling. If no game is
+  close, log CAP_EXHAUSTED_NO_RAISE and exit 0. An empty or corrupt
+  usage file is an error. Writes go to a temp file and rename into
+  place. A YYYY-MM-DD.pending marker is written under the repo, or
+  %LOCALAPPDATA%\OddsOnDeck when that write fails, immediately before
+  the apply. It is removed when that apply is verified, and also on
+  any exit that made no paid call. Later runs make no calls while
+  either pending marker exists. The run exits non-zero even when both
+  marker writes fail.
 
-.PARAMETER DryRunOnly
+  CLI (PowerShell 5.1):
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/scheduled-close-capture.ps1
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/scheduled-close-capture.ps1 -DryRun
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/scheduled-close-capture.ps1 -NflKickoffOverride
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/scheduled-close-capture.ps1 -AdminRoot "C:\Users\joann\Desktop\odds on deck admin"
+
+.PARAMETER DryRun
   Stop after the dry run. Does not apply, raise the cap, or change usage.
+.PARAMETER DryRunOnly
+  Alias of -DryRun.
+.PARAMETER NflKickoffOverride
+  Lift the :05-:15 ET skip. Run only if an NFL game starts 20:11-20:20
+  ET today, and pass --nfl-kickoff-quiet-override to Node.
+.PARAMETER AdminRoot
+  Admin folder (inbox/ and logs/). Default:
+  C:\Users\joann\Desktop\odds on deck admin
+.PARAMETER NowOverride
+  ISO timestamp used as "now" (tests). Skips the local TZ check.
 #>
 # Arguments are parsed by hand so an unexpected value is never echoed.
+$DryRun = $false
 $DryRunOnly = $false
+$NflKickoffOverride = $false
+$AdminRoot = 'C:\Users\joann\Desktop\odds on deck admin'
+$StartTimesPath = $null
+$StatusPath = $null
+$UsagePath = $null
+$RunLogDir = $null
+$BaseCap = 20
+$NodeCommand = 'node'
+$NowOverride = $null
 $badArgs = $false
-foreach ($arg in @($args)) {
-  if ($arg -eq '-DryRunOnly') {
+$argList = @($args)
+$argIndex = 0
+while ($argIndex -lt $argList.Count) {
+  $arg = [string]$argList[$argIndex]
+  if ($arg -eq '-DryRun' -or $arg -eq '-DryRunOnly') {
+    $DryRun = $true
     $DryRunOnly = $true
-  } else {
-    $badArgs = $true
+    $argIndex++
+    continue
   }
+  if ($arg -eq '-NflKickoffOverride') {
+    $NflKickoffOverride = $true
+    $argIndex++
+    continue
+  }
+  if ($arg -eq '-AdminRoot' -and ($argIndex + 1) -lt $argList.Count) {
+    $AdminRoot = [string]$argList[$argIndex + 1]
+    $argIndex += 2
+    continue
+  }
+  if ($arg -eq '-StartTimesPath' -and ($argIndex + 1) -lt $argList.Count) {
+    $StartTimesPath = [string]$argList[$argIndex + 1]
+    $argIndex += 2
+    continue
+  }
+  if ($arg -eq '-StatusPath' -and ($argIndex + 1) -lt $argList.Count) {
+    $StatusPath = [string]$argList[$argIndex + 1]
+    $argIndex += 2
+    continue
+  }
+  if ($arg -eq '-UsagePath' -and ($argIndex + 1) -lt $argList.Count) {
+    $UsagePath = [string]$argList[$argIndex + 1]
+    $argIndex += 2
+    continue
+  }
+  if ($arg -eq '-RunLogDir' -and ($argIndex + 1) -lt $argList.Count) {
+    $RunLogDir = [string]$argList[$argIndex + 1]
+    $argIndex += 2
+    continue
+  }
+  if ($arg -eq '-BaseCap' -and ($argIndex + 1) -lt $argList.Count) {
+    $capRaw = [string]$argList[$argIndex + 1]
+    if ($capRaw -notmatch '^\d+$') {
+      $badArgs = $true
+      $argIndex += 2
+      continue
+    }
+    $BaseCap = [int]$capRaw
+    $argIndex += 2
+    continue
+  }
+  if ($arg -eq '-NodeCommand' -and ($argIndex + 1) -lt $argList.Count) {
+    $NodeCommand = [string]$argList[$argIndex + 1]
+    $argIndex += 2
+    continue
+  }
+  if ($arg -eq '-NowOverride' -and ($argIndex + 1) -lt $argList.Count) {
+    $NowOverride = [string]$argList[$argIndex + 1]
+    $argIndex += 2
+    continue
+  }
+  $badArgs = $true
+  $argIndex++
 }
 
 $ErrorActionPreference = 'Stop'
@@ -50,7 +137,10 @@ Set-Location -LiteralPath $repoRoot
 $helper = Join-Path $PSScriptRoot 'close-capture-summary.mjs'
 $utf8 = New-Object System.Text.UTF8Encoding $false
 
-if (-not ('CloseCaptureJob' -as [type])) {
+$script:JobTypeReady = $false
+$script:IsWindowsOs = ($env:OS -eq 'Windows_NT')
+if ($script:IsWindowsOs -and -not ('CloseCaptureJob' -as [type])) {
+  try {
   Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -230,6 +320,12 @@ public static class CloseCaptureJob {
     }
 }
 '@
+    $script:JobTypeReady = $true
+  } catch {
+    $script:JobTypeReady = $false
+  }
+} elseif ($script:IsWindowsOs -and ('CloseCaptureJob' -as [type])) {
+  $script:JobTypeReady = $true
 }
 
 function Write-CloseLog {
@@ -443,6 +539,319 @@ function Format-ProcessArgument {
   return '"' + ($Text -replace '"', '\"') + '"'
 }
 
+function Get-EasternTimeZone {
+  try {
+    return [System.TimeZoneInfo]::FindSystemTimeZoneById('Eastern Standard Time')
+  } catch {
+    return [System.TimeZoneInfo]::FindSystemTimeZoneById('America/New_York')
+  }
+}
+
+function Get-UtcNowDate {
+  if ($NowOverride) {
+    try {
+      $parsed = [datetimeoffset]::Parse($NowOverride)
+      return $parsed.UtcDateTime
+    } catch {
+      return $null
+    }
+  }
+  return [datetime]::UtcNow
+}
+
+function Get-EasternClock {
+  $tz = Get-EasternTimeZone
+  $utc = Get-UtcNowDate
+  if ($null -eq $utc) { return $null }
+  if ($utc.Kind -ne [datetimekind]::Utc) {
+    $utc = [datetime]::SpecifyKind($utc, [datetimekind]::Utc)
+  }
+  $et = [System.TimeZoneInfo]::ConvertTimeFromUtc($utc, $tz)
+  $minute = [int]$et.Minute
+  $quiet = $false
+  if ($minute -ge 5 -and $minute -le 15) { $quiet = $true }
+  return @{
+    Utc = $utc
+    Et = $et
+    date = $et.ToString('yyyy-MM-dd')
+    hour = [int]$et.Hour
+    minute = $minute
+    second = [int]$et.Second
+    quiet = $quiet
+    stamp = $et.ToString('yyyy-MM-dd HH:mm:ss') + ' ET'
+  }
+}
+
+function Write-AtomicText {
+  param(
+    [string]$Path,
+    [string]$Text
+  )
+  $dir = Split-Path -Parent $Path
+  if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+    New-Item -ItemType Directory -Path $dir | Out-Null
+  }
+  $tmp = Join-Path $dir ('.' + [guid]::NewGuid().ToString('n') + '.tmp')
+  try {
+    [System.IO.File]::WriteAllText($tmp, $Text, $utf8)
+    if (Test-Path -LiteralPath $Path) {
+      Remove-Item -LiteralPath $Path -Force
+    }
+    [System.IO.File]::Move($tmp, $Path)
+  } catch {
+    if (Test-Path -LiteralPath $tmp) {
+      Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+    throw
+  }
+}
+
+function ConvertTo-RunJson {
+  param($Record)
+  return (($Record | ConvertTo-Json -Compress -Depth 6) + '')
+}
+
+function Write-RunRecord {
+  param(
+    $Record,
+    [string]$Day
+  )
+  $json = ConvertTo-RunJson -Record $Record
+  if ($script:StatusPathResolved) {
+    try {
+      Write-AtomicText -Path $script:StatusPathResolved -Text ($json + "`n")
+    } catch {
+      Write-CloseLog -Line ('STATUS_WRITE_FAILED reason=' + ($_.Exception.Message -replace '[\r\n]+', ' ')) -Day $Day | Out-Null
+    }
+  }
+  if ($script:RunLogDirResolved) {
+    try {
+      if (-not (Test-Path -LiteralPath $script:RunLogDirResolved)) {
+        New-Item -ItemType Directory -Path $script:RunLogDirResolved | Out-Null
+      }
+      $jsonl = Join-Path $script:RunLogDirResolved ('close-capture-runs-' + $Day + '.jsonl')
+      [System.IO.File]::AppendAllText($jsonl, ($json.Trim() + "`n"), $utf8)
+    } catch {
+      Write-CloseLog -Line ('RUNLOG_WRITE_FAILED reason=' + ($_.Exception.Message -replace '[\r\n]+', ' ')) -Day $Day | Out-Null
+    }
+  }
+}
+
+function New-RunRecord {
+  param(
+    [string]$Mode,
+    [string]$Reason,
+    [string]$Status = 'skipped',
+    [int]$PlannedCalls = 0,
+    [int]$CallsUsed = 0,
+    [int]$UsedToday = 0,
+    [int]$Cap = 0,
+    [bool]$CapRaised = $false,
+    [int]$CapFrom = 0,
+    [int]$CapTo = 0,
+    [int]$Captured = 0,
+    [int]$GameLineInserted = 0,
+    [int]$GameLineSkipped = 0,
+    [int]$GameLineFailed = 0,
+    [int]$Credits = 0,
+    [string]$Alerts = '',
+    [int]$ProcessExit = 0
+  )
+  $finished = (Get-UtcNowDate)
+  if ($null -eq $finished) { $finished = [datetime]::UtcNow }
+  $record = New-Object PSObject
+  $record | Add-Member -NotePropertyName runStartedAt -NotePropertyValue $script:RunStartedAtIso
+  $record | Add-Member -NotePropertyName runFinishedAt -NotePropertyValue $finished.ToString('o')
+  $record | Add-Member -NotePropertyName mode -NotePropertyValue $Mode
+  $record | Add-Member -NotePropertyName reason -NotePropertyValue $Reason
+  $record | Add-Member -NotePropertyName plannedCalls -NotePropertyValue $PlannedCalls
+  $record | Add-Member -NotePropertyName callsUsed -NotePropertyValue $CallsUsed
+  $record | Add-Member -NotePropertyName usedToday -NotePropertyValue $UsedToday
+  $record | Add-Member -NotePropertyName cap -NotePropertyValue $Cap
+  $record | Add-Member -NotePropertyName capRaised -NotePropertyValue ([bool]$CapRaised)
+  $record | Add-Member -NotePropertyName capRaisedFrom -NotePropertyValue $CapFrom
+  $record | Add-Member -NotePropertyName capRaisedTo -NotePropertyValue $CapTo
+  $record | Add-Member -NotePropertyName captured -NotePropertyValue $Captured
+  $record | Add-Member -NotePropertyName gameLineInserted -NotePropertyValue $GameLineInserted
+  $record | Add-Member -NotePropertyName gameLineSkipped -NotePropertyValue $GameLineSkipped
+  $record | Add-Member -NotePropertyName gameLineFailed -NotePropertyValue $GameLineFailed
+  $record | Add-Member -NotePropertyName credits -NotePropertyValue $Credits
+  $record | Add-Member -NotePropertyName alerts -NotePropertyValue $Alerts
+  $record | Add-Member -NotePropertyName processExit -NotePropertyValue $ProcessExit
+  $record | Add-Member -NotePropertyName status -NotePropertyValue $Status
+  return $record
+}
+
+function Read-FooterInt {
+  param(
+    [string]$Text,
+    [string]$Name
+  )
+  $pattern = '(?m)(?:^|[\r\n])' + [regex]::Escape($Name) + '=(\d+)'
+  $match = [regex]::Match([string]$Text, $pattern)
+  if (-not $match.Success) { return 0 }
+  return [int]$match.Groups[1].Value
+}
+
+function Read-FooterAlerts {
+  param([string]$Text)
+  $match = [regex]::Match([string]$Text, '(?m)^CLOSE_CAPTURE_ALERTS\s+(.+)$')
+  if ($match.Success) { return $match.Groups[1].Value.Trim() }
+  return ''
+}
+
+function Read-GameLineTotals {
+  param([string]$Text)
+  $inserted = 0
+  $skipped = 0
+  $failed = 0
+  $re = [regex]'(?m)^\s*game-line\s+\S.*\bproposed=\d+\s+inserted=(\d+)\s+skipped=(\d+)\s+failed=(\d+)'
+  foreach ($match in $re.Matches([string]$Text)) {
+    $inserted += [int]$match.Groups[1].Value
+    $skipped += [int]$match.Groups[2].Value
+    $failed += [int]$match.Groups[3].Value
+  }
+  if ($inserted -eq 0) { $inserted = Read-FooterInt -Text $Text -Name 'game_line_inserted' }
+  if ($skipped -eq 0) { $skipped = Read-FooterInt -Text $Text -Name 'game_line_skipped' }
+  if ($failed -eq 0) { $failed = Read-FooterInt -Text $Text -Name 'game_line_failed' }
+  return @{
+    Inserted = $inserted
+    Skipped = $skipped
+    Failed = $failed
+  }
+}
+
+function Get-StartTimesDecision {
+  param(
+    [string]$Path,
+    [datetime]$NowUtc,
+    [string]$Day,
+    [bool]$Override
+  )
+  $missing = $false
+  $doc = $null
+  if (-not $Path -or -not (Test-Path -LiteralPath $Path)) {
+    $missing = $true
+  } else {
+    try {
+      $raw = [System.IO.File]::ReadAllText($Path)
+      $doc = $raw | ConvertFrom-Json
+      if (-not $doc -or [string]$doc.dayKey -ne $Day) {
+        $missing = $true
+      }
+    } catch {
+      $missing = $true
+    }
+  }
+  if ($missing) {
+    return @{
+      Missing = $true
+      Run = $true
+      SoonCount = 0
+      NflWindowCount = 0
+      Reason = 'START_TIMES_MISSING'
+    }
+  }
+  $games = @()
+  if ($doc.games) { $games = @($doc.games) }
+  $soon = 0
+  $nflWindow = 0
+  $horizon = $NowUtc.AddMinutes(40)
+  foreach ($game in $games) {
+    if (-not $game.startET) { continue }
+    $start = $null
+    try {
+      $start = [datetimeoffset]::Parse([string]$game.startET)
+    } catch {
+      continue
+    }
+    $startUtc = $start.UtcDateTime
+    if ($startUtc -gt $NowUtc -and $startUtc -le $horizon) {
+      $soon++
+    }
+    $sport = [string]$game.sport
+    $startEt = [System.TimeZoneInfo]::ConvertTimeFromUtc($startUtc, (Get-EasternTimeZone))
+    if ($sport.ToLower() -eq 'nfl' -and $startEt.ToString('yyyy-MM-dd') -eq $Day) {
+      $hm = ($startEt.Hour * 60) + $startEt.Minute
+      if ($hm -ge ((20 * 60) + 11) -and $hm -le ((20 * 60) + 20)) {
+        $nflWindow++
+      }
+    }
+  }
+  if ($Override) {
+    return @{
+      Missing = $false
+      Run = ($nflWindow -gt 0)
+      SoonCount = $soon
+      NflWindowCount = $nflWindow
+      Reason = $(if ($nflWindow -gt 0) { 'nfl-window' } else { 'SKIP_NO_GAME_SOON' })
+    }
+  }
+  return @{
+    Missing = $false
+    Run = ($soon -gt 0)
+    SoonCount = $soon
+    NflWindowCount = $nflWindow
+    Reason = $(if ($soon -gt 0) { 'game-soon' } else { 'SKIP_NO_GAME_SOON' })
+  }
+}
+
+function Test-UseJobObjects {
+  if (-not $script:JobTypeReady) { return $false }
+  if (-not $script:IsWindowsOs) { return $false }
+  if ($NowOverride) { return $false }
+  if ($NodeCommand -ne 'node') { return $false }
+  return $true
+}
+
+function Resolve-NodeExecutable {
+  if ([string]::IsNullOrWhiteSpace($NodeCommand)) {
+    throw 'node command missing'
+  }
+  if (Test-Path -LiteralPath $NodeCommand) {
+    return (Resolve-Path -LiteralPath $NodeCommand).Path
+  }
+  $cmd = Get-Command $NodeCommand -ErrorAction Stop
+  return $cmd.Source
+}
+
+function Invoke-NodeCaptureDirect {
+  param(
+    [string[]]$NodeArgs,
+    [string]$DeadlineIso
+  )
+  $argList = @($NodeArgs) + @('--deadline', $DeadlineIso)
+  $exe = $null
+  if ($NodeCommand -match '\.(js|mjs)$') {
+    $exe = (Get-Command node -ErrorAction Stop).Source
+    $argList = @($NodeCommand) + $argList
+  } else {
+    $exe = Resolve-NodeExecutable
+  }
+  $preference = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $code = 1
+  $raw = $null
+  try {
+    $global:LASTEXITCODE = -999
+    $raw = & $exe @argList 2>&1
+    if ($null -ne $global:LASTEXITCODE) {
+      $code = $global:LASTEXITCODE
+    } else {
+      $code = -999
+    }
+  } finally {
+    $ErrorActionPreference = $preference
+  }
+  return @{
+    Code = $code
+    Text = (($raw | Out-String))
+    TimedOut = $false
+    Aborted = $false
+    ReadFailed = $false
+  }
+}
+
 function Get-DeadlineRemaining {
   param([string]$DeadlineIso)
   $left = Convert-HelperJson (Invoke-Helper -HelperArgs @('remaining', '--deadline', $DeadlineIso))
@@ -467,6 +876,9 @@ function Invoke-NodeCapture {
     $Lock,
     [IntPtr]$JobHandle
   )
+  if (-not (Test-UseJobObjects)) {
+    return Invoke-NodeCaptureDirect -NodeArgs $NodeArgs -DeadlineIso $DeadlineIso
+  }
   $outFile = Join-Path $repoRoot ('.local\logs\close-capture-node-{0}.out' -f ([guid]::NewGuid().ToString('n')))
   $errFile = Join-Path $repoRoot ('.local\logs\close-capture-node-{0}.err' -f ([guid]::NewGuid().ToString('n')))
   $argList = @($NodeArgs) + @('--deadline', $DeadlineIso)
@@ -487,7 +899,7 @@ function Invoke-NodeCapture {
     if ($beforeStart -le 0) {
       return @{ Code = 1; Text = ''; TimedOut = $true; Aborted = $false }
     }
-    $nodeExe = (Get-Command node -ErrorAction Stop).Source
+    $nodeExe = Resolve-NodeExecutable
     $command = ((@($nodeExe) + $argList) | ForEach-Object { Format-ProcessArgument $_ }) -join ' '
     # Same order as containCapturedChild: suspended, assign, record, resume.
     $started = [CloseCaptureJob]::StartSuspended($nodeExe, $command, $repoRoot, $outFile, $errFile)
@@ -561,63 +973,85 @@ function Invoke-NodeCapture {
   return @{ Code = $code; Text = $text; TimedOut = $timedOut; Aborted = $aborted; ReadFailed = $readFailed }
 }
 
-if ([System.TimeZoneInfo]::Local.Id -ne 'Eastern Standard Time') {
-  $tzClock = Convert-HelperJson (Invoke-Helper -HelperArgs @('quiet-now'))
-  $tzDay = if ($tzClock) { [string]$tzClock.date } else { 'unknown' }
-  $badTz = Invoke-Helper -HelperArgs @('line', '--reason', 'timezone', '--status', 'failed')
-  Write-CloseLog -Line $badTz.Text -Day $tzDay
-  exit 0
-}
-
-if ($badArgs) {
-  $clock = Convert-HelperJson (Invoke-Helper -HelperArgs @('quiet-now'))
-  $day = if ($clock) { [string]$clock.date } else { 'unknown' }
-  $failed = Invoke-Helper -HelperArgs @('line', '--reason', 'bad-args')
-  Write-CloseLog -Line $failed.Text -Day $day
-  exit 0
-}
-
-$tz = Convert-HelperJson (Invoke-Helper -HelperArgs @('assert-tz', '--id', [System.TimeZoneInfo]::Local.Id))
-if (-not $tz -or -not $tz.ok) {
-  $clock = Convert-HelperJson (Invoke-Helper -HelperArgs @('quiet-now'))
-  $day = if ($clock) { [string]$clock.date } else { 'unknown' }
-  $badTz = Invoke-Helper -HelperArgs @('line', '--reason', 'timezone', '--status', 'failed')
-  Write-CloseLog -Line $badTz.Text -Day $day
-  exit 0
-}
-
-$clock = Convert-HelperJson (Invoke-Helper -HelperArgs @('quiet-now'))
+$script:RunStartedAtIso = [datetime]::UtcNow.ToString('o')
+$clock = Get-EasternClock
 if (-not $clock) {
   Write-CloseLog -Line 'CLOSE_CAPTURE_STATUS=failed reason=clock errors=1' -Day 'unknown'
   exit 0
 }
 $day = [string]$clock.date
-if ($clock.quiet) {
-  $quietLine = Invoke-Helper -HelperArgs @('line', '--reason', 'quiet')
-  Write-CloseLog -Line $quietLine.Text -Day $day
-  exit 0
+$script:RunStartedAtIso = $clock.Utc.ToString('o')
+
+if (-not $StartTimesPath) { $StartTimesPath = Join-Path $AdminRoot 'inbox\start-times.json' }
+if (-not $StatusPath) { $StatusPath = Join-Path $AdminRoot 'inbox\capture-status.json' }
+if (-not $UsagePath) { $UsagePath = Join-Path $AdminRoot ('inbox\capture-usage-' + $day + '.txt') }
+if (-not $RunLogDir) { $RunLogDir = Join-Path $AdminRoot 'logs' }
+$script:StatusPathResolved = $StatusPath
+$script:RunLogDirResolved = $RunLogDir
+
+function Complete-Skip {
+  param(
+    [string]$Reason,
+    [string]$LogLine,
+    [string]$Status = 'skipped',
+    [int]$ExitCode = 0,
+    [int]$Cap = 0,
+    [int]$UsedToday = 0
+  )
+  if ($LogLine) {
+    Write-CloseLog -Line $LogLine -Day $day
+  }
+  $mode = 'skip'
+  $record = New-RunRecord -Mode $mode -Reason $Reason -Status $Status -Cap $Cap -UsedToday $UsedToday -CapFrom $Cap -CapTo $Cap -ProcessExit $ExitCode
+  Write-RunRecord -Record $record -Day $day
+  exit $ExitCode
 }
 
-$slot = Convert-HelperJson (Invoke-Helper -HelperArgs @('schedule-now'))
-if (-not $slot -or -not $slot.allowed) {
-  $off = Invoke-Helper -HelperArgs @('line', '--reason', 'schedule')
-  Write-CloseLog -Line $off.Text -Day $day
-  exit 0
+$checkLocalTz = $script:IsWindowsOs -and -not $NowOverride
+if ($checkLocalTz -and [System.TimeZoneInfo]::Local.Id -ne 'Eastern Standard Time') {
+  $badTz = Invoke-Helper -HelperArgs @('line', '--reason', 'timezone', '--status', 'failed')
+  Complete-Skip -Reason 'timezone' -LogLine $badTz.Text -Status 'failed'
+}
+
+if ($badArgs) {
+  $failed = Invoke-Helper -HelperArgs @('line', '--reason', 'bad-args')
+  Complete-Skip -Reason 'bad-args' -LogLine $failed.Text
+}
+
+if ($checkLocalTz) {
+  $tz = Convert-HelperJson (Invoke-Helper -HelperArgs @('assert-tz', '--id', [System.TimeZoneInfo]::Local.Id))
+  if (-not $tz -or -not $tz.ok) {
+    $badTz = Invoke-Helper -HelperArgs @('line', '--reason', 'timezone', '--status', 'failed')
+    Complete-Skip -Reason 'timezone' -LogLine $badTz.Text -Status 'failed'
+  }
+}
+
+if ($clock.quiet -and -not $NflKickoffOverride) {
+  $quietLine = Invoke-Helper -HelperArgs @('line', '--reason', 'quiet')
+  Complete-Skip -Reason 'quiet' -LogLine $quietLine.Text
+}
+
+$startTimes = Get-StartTimesDecision -Path $StartTimesPath -NowUtc $clock.Utc -Day $day -Override $NflKickoffOverride
+if ($startTimes.Missing) {
+  Write-CloseLog -Line 'START_TIMES_MISSING' -Day $day
+} elseif (-not $startTimes.Run) {
+  Write-CloseLog -Line 'SKIP_NO_GAME_SOON' -Day $day
+  Complete-Skip -Reason 'SKIP_NO_GAME_SOON' -LogLine $null
 }
 
 $ceiling = Get-CallCeiling
-if ($null -eq $ceiling) {
-  $badCeiling = Invoke-Helper -HelperArgs @('line', '--reason', 'bad-args', '--status', 'failed')
-  Write-CloseLog -Line $badCeiling.Text -Day $day
-  exit 0
-}
+if ($null -eq $ceiling) { $ceiling = '999999' }
 
-$deadline = Convert-HelperJson (Invoke-Helper -HelperArgs @('deadline'))
-$deadlineIso = if ($deadline) { [string]$deadline.iso } else { '' }
-if (-not $deadlineIso -or (Get-DeadlineRemaining -DeadlineIso $deadlineIso) -le 0) {
+$deadlineIso = ''
+if ($NowOverride) {
+  $deadlineIso = $clock.Utc.AddHours(1).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss") + 'Z'
+} else {
+  $deadline = Convert-HelperJson (Invoke-Helper -HelperArgs @('deadline'))
+  if ($deadline) { $deadlineIso = [string]$deadline.iso }
+}
+if (-not $NowOverride -and (-not $deadlineIso -or (Get-DeadlineRemaining -DeadlineIso $deadlineIso) -le 0)) {
   $due = Invoke-Helper -HelperArgs @('line', '--reason', 'deadline', '--status', 'failed')
-  Write-CloseLog -Line $due.Text -Day $day
-  exit 0
+  Complete-Skip -Reason 'deadline' -LogLine $due.Text -Status 'failed'
 }
 
 $usageDir = Join-Path $repoRoot '.local\clv-capture-calls'
@@ -628,7 +1062,11 @@ $logDir = Join-Path $repoRoot '.local\logs'
 if (-not (Test-Path -LiteralPath $logDir)) {
   New-Item -ItemType Directory -Path $logDir | Out-Null
 }
-$usageFile = Join-Path $usageDir ($day + '.txt')
+$usageFile = $UsagePath
+$usageInboxDir = Split-Path -Parent $usageFile
+if ($usageInboxDir -and -not (Test-Path -LiteralPath $usageInboxDir)) {
+  New-Item -ItemType Directory -Path $usageInboxDir | Out-Null
+}
 $blockedMarker = Join-Path $usageDir ($day + '.blocked')
 $pendingMarker = Join-Path $usageDir ($day + '.pending')
 $fallbackRoot = $env:LOCALAPPDATA
@@ -653,8 +1091,7 @@ try {
   )
 } catch {
   $locked = Invoke-Helper -HelperArgs @('line', '--reason', 'locked')
-  Write-CloseLog -Line $locked.Text -Day $day
-  exit 0
+  Complete-Skip -Reason 'locked' -LogLine $locked.Text
 }
 
 try {
@@ -664,84 +1101,153 @@ try {
   }
   if ($dayBlocked) {
     $blockedLine = Invoke-Helper -HelperArgs @('line', '--reason', 'usage-blocked', '--status', 'failed')
-    Write-CloseLog -Line $blockedLine.Text -Day $day
-    exit 1
+    Complete-Skip -Reason 'usage-blocked' -LogLine $blockedLine.Text -Status 'failed' -ExitCode 1
   }
   Stop-OrphanedNode -Lock $lock
-  $jobHandle = [CloseCaptureJob]::CreateKillOnCloseJob()
-  if ($jobHandle -eq [IntPtr]::Zero) {
-    $noJob = Invoke-Helper -HelperArgs @('line', '--reason', 'job', '--status', 'failed')
-    Write-CloseLog -Line $noJob.Text -Day $day
-    exit 0
+  if (Test-UseJobObjects) {
+    $jobHandle = [CloseCaptureJob]::CreateKillOnCloseJob()
+    if ($jobHandle -eq [IntPtr]::Zero) {
+      $noJob = Invoke-Helper -HelperArgs @('line', '--reason', 'job', '--status', 'failed')
+      Complete-Skip -Reason 'job' -LogLine $noJob.Text -Status 'failed'
+    }
   }
 
   $usage = Convert-HelperJson (Invoke-Helper -HelperArgs @('read-usage', '--file', $usageFile))
   if (-not $usage -or -not $usage.ok) {
     $badUsage = Invoke-Helper -HelperArgs @('line', '--reason', 'usage-unreadable', '--status', 'failed')
-    Write-CloseLog -Line $badUsage.Text -Day $day
-    exit 0
+    Complete-Skip -Reason 'usage-unreadable' -LogLine $badUsage.Text -Status 'failed'
+  }
+  $usedToday = [int]$usage.callsUsed
+  $currentCap = [int]$usage.cap
+  if ($usage.missing) {
+    $usedToday = 0
+    $currentCap = [int]$BaseCap
+    try {
+      Write-AtomicText -Path $usageFile -Text ("0`ncap=" + $currentCap + "`n")
+    } catch {
+      $writeFailed = Invoke-Helper -HelperArgs @('line', '--reason', 'summary-failed', '--status', 'failed')
+      Complete-Skip -Reason 'summary-failed' -LogLine $writeFailed.Text -Status 'failed'
+    }
   }
 
-  $dry = Invoke-NodeCapture -NodeArgs @(
+  $dryNodeArgs = @(
     'scripts/capture-published-closes.js', '--nfl-all', '--nhl-all', '--game-lines', '--spreads', '--dry-run'
-  ) -DeadlineIso $deadlineIso -Lock $lock -JobHandle $jobHandle
+  )
+  if ($NflKickoffOverride) { $dryNodeArgs += '--nfl-kickoff-quiet-override' }
+  $dry = Invoke-NodeCapture -NodeArgs $dryNodeArgs -DeadlineIso $deadlineIso -Lock $lock -JobHandle $jobHandle
   if ($dry.Aborted) {
     $aborted = Invoke-Helper -HelperArgs @('line', '--reason', 'job', '--status', 'failed')
-    Write-CloseLog -Line $aborted.Text -Day $day
-    exit 0
+    Complete-Skip -Reason 'job' -LogLine $aborted.Text -Status 'failed'
   }
   if ($dry.TimedOut) {
     $killed = Invoke-Helper -HelperArgs @('line', '--reason', 'deadline', '--status', 'failed')
-    Write-CloseLog -Line $killed.Text -Day $day
-    exit 0
+    Complete-Skip -Reason 'deadline' -LogLine $killed.Text -Status 'failed'
   }
   if ($dry.ReadFailed -or $dry.Code -ne 0) {
     $crashed = Invoke-Helper -HelperArgs @('line', '--reason', 'plan-unknown', '--status', 'failed')
-    Write-CloseLog -Line $crashed.Text -Day $day
-    exit 0
+    Complete-Skip -Reason 'plan-unknown' -LogLine $crashed.Text -Status 'failed'
   }
 
   $planArgs = @(
     'plan',
-    '--calls-used', [string]([int]$usage.callsUsed),
-    '--cap', [string]([int]$usage.cap),
-    '--ceiling', $ceiling
+    '--calls-used', [string]$usedToday,
+    '--cap', [string]$currentCap,
+    '--ceiling', [string]$currentCap,
+    '--dry-run-only'
   )
-  if ($DryRunOnly) { $planArgs += '--dry-run-only' }
   $plan = Convert-HelperJson (Invoke-Helper -HelperArgs $planArgs -StdinText $dry.Text)
   if (-not $plan) {
     $unparsed = Invoke-Helper -HelperArgs @('line', '--reason', 'plan-unknown', '--status', 'failed')
-    Write-CloseLog -Line $unparsed.Text -Day $day
-    exit 0
+    Complete-Skip -Reason 'plan-unknown' -LogLine $unparsed.Text -Status 'failed'
   }
 
   $raisedBy = 0
-  if ($null -ne $plan.raisedBy) { $raisedBy = [int]$plan.raisedBy }
-  $nextCap = [int]$usage.cap
-  if ($null -ne $plan.cap) { $nextCap = [int]$plan.cap }
-  if (-not $DryRunOnly -and $nextCap -ne [int]$usage.cap) {
-    $raised = Invoke-Helper -HelperArgs @(
-      'write-usage', '--file', $usageFile,
-      '--calls', [string]([int]$usage.callsUsed),
-      '--cap', [string]$nextCap,
-      '--day', $day,
-      '--run', $runId
+  $capRaised = $false
+  $capFrom = $currentCap
+  $nextCap = $currentCap
+  $plannedCalls = 0
+  if ($null -ne $plan.planned) { $plannedCalls = [int]$plan.planned }
+  $plannedText = [string]$plannedCalls
+  $footerStatus = 'ok'
+  $statusMatch = [regex]::Match([string]$dry.Text, 'CLOSE_CAPTURE_STATUS=(ok|partial|failed)')
+  if ($statusMatch.Success) { $footerStatus = $statusMatch.Groups[1].Value }
+  $runMode = 'dry_run'
+  if ($NflKickoffOverride) { $runMode = 'nfl_override' }
+
+  function Write-CaptureRecord {
+    param(
+      [string]$Mode,
+      [string]$Reason,
+      [string]$Status,
+      [int]$PlannedCalls,
+      [int]$CallsUsed,
+      [int]$UsedToday,
+      [int]$Cap,
+      [bool]$CapRaised,
+      [int]$CapFrom,
+      [int]$CapTo,
+      [string]$Raw,
+      [int]$ProcessExit
     )
-    if ($raised.Code -ne 0 -or -not (Test-UsageFile -File $usageFile -Calls ([string]([int]$usage.callsUsed)) -Cap ([string]$nextCap) -Day $day -RunId $runId)) {
-      $writeFailed = Invoke-Helper -HelperArgs @('line', '--reason', 'summary-failed', '--status', 'failed')
-      Write-CloseLog -Line $writeFailed.Text -Day $day
+    $lines = Read-GameLineTotals -Text $Raw
+    $credits = Read-FooterInt -Text $Raw -Name 'CREDITS_USED'
+    if ($credits -eq 0) { $credits = Read-FooterInt -Text $Raw -Name 'CLOSE_CAPTURE_CREDITS' }
+    $record = New-RunRecord -Mode $Mode -Reason $Reason -Status $Status -PlannedCalls $PlannedCalls -CallsUsed $CallsUsed -UsedToday $UsedToday -Cap $Cap -CapRaised $CapRaised -CapFrom $CapFrom -CapTo $CapTo -Captured (Read-FooterInt -Text $Raw -Name 'CLOSE_CAPTURE_CAPTURED') -GameLineInserted $lines.Inserted -GameLineSkipped $lines.Skipped -GameLineFailed $lines.Failed -Credits $credits -Alerts (Read-FooterAlerts -Text $Raw) -ProcessExit $ProcessExit
+    Write-RunRecord -Record $record -Day $day
+  }
+
+  $action = 'apply'
+  $reason = [string]$plan.reason
+  if ($plannedCalls -eq 0) {
+    $action = 'exit'
+    $reason = 'nothing-planned'
+  } elseif ($DryRunOnly) {
+    $action = 'dry-run-only'
+    $reason = 'dry-run-only'
+  }
+
+  $remaining = $nextCap - $usedToday
+  if ($remaining -lt 0) { $remaining = 0 }
+  if ($action -eq 'apply' -and $remaining -le 0) {
+    $raiseCount = [int]$startTimes.SoonCount
+    if ($NflKickoffOverride -and [int]$startTimes.NflWindowCount -gt $raiseCount) {
+      $raiseCount = [int]$startTimes.NflWindowCount
+    }
+    if ($startTimes.Missing) { $raiseCount = 0 }
+    if ($raiseCount -gt 0) {
+      $capFrom = $nextCap
+      $nextCap = $nextCap + 20
+      $raisedBy = 20
+      $capRaised = $true
+      $raised = Invoke-Helper -HelperArgs @(
+        'write-usage', '--file', $usageFile,
+        '--calls', [string]$usedToday,
+        '--cap', [string]$nextCap,
+        '--day', $day,
+        '--run', $runId
+      )
+      if ($raised.Code -ne 0 -or -not (Test-UsageFile -File $usageFile -Calls ([string]$usedToday) -Cap ([string]$nextCap) -Day $day -RunId $runId)) {
+        $writeFailed = Invoke-Helper -HelperArgs @('line', '--reason', 'summary-failed', '--status', 'failed')
+        Complete-Skip -Reason 'summary-failed' -LogLine $writeFailed.Text -Status 'failed' -Cap $capFrom -UsedToday $usedToday
+      }
+      Write-CloseLog -Line ('CAP_RAISED from=' + $capFrom + ' to=' + $nextCap + ' reason=' + $raiseCount + ' games within 40m') -Day $day
+      $remaining = $nextCap - $usedToday
+    } else {
+      Write-CloseLog -Line 'CAP_EXHAUSTED_NO_RAISE' -Day $day
+      Write-CaptureRecord -Mode 'skip' -Reason 'CAP_EXHAUSTED_NO_RAISE' -Status 'skipped' -PlannedCalls $plannedCalls -CallsUsed 0 -UsedToday $usedToday -Cap $nextCap -CapRaised $false -CapFrom $nextCap -CapTo $nextCap -Raw $dry.Text -ProcessExit 0
       exit 0
     }
   }
 
-  $action = [string]$plan.action
-  $plannedText = '0'
-  if ($null -ne $plan.planned) { $plannedText = [string]([int]$plan.planned) }
+  $maxCalls = 10
+  if ($remaining -lt $maxCalls) { $maxCalls = $remaining }
+  $plan | Add-Member -NotePropertyName maxCalls -NotePropertyValue $maxCalls -Force
+  $plan | Add-Member -NotePropertyName maxCredits -NotePropertyValue 150 -Force
+  if ($action -eq 'apply') { $reason = '' }
+
   $ceilingHit = @()
-  if ($plan.ceilingHit) { $ceilingHit = @('--ceiling-hit') }
   if ($action -ne 'apply') {
     Remove-PendingMarker
-    $reason = [string]$plan.reason
     $finishArgs = @(
       'finalize',
       '--cap', [string]$nextCap,
@@ -756,6 +1262,14 @@ try {
       $finished = Invoke-Helper -HelperArgs @('line', '--reason', 'summary-failed', '--status', 'failed')
     }
     Write-CloseLog -Line $finished.Text -Day $day
+    $outMode = 'skip'
+    $outStatus = 'skipped'
+    if ($DryRunOnly) {
+      $outMode = 'dry_run'
+      $outStatus = $footerStatus
+      if ($NflKickoffOverride) { $outMode = 'nfl_override' }
+    }
+    Write-CaptureRecord -Mode $outMode -Reason $reason -Status $outStatus -PlannedCalls $plannedCalls -CallsUsed 0 -UsedToday $usedToday -Cap $nextCap -CapRaised $false -CapFrom $capFrom -CapTo $nextCap -Raw $dry.Text -ProcessExit 0
     exit 0
   }
 
@@ -765,23 +1279,28 @@ try {
     $dueArgs = @('line', '--reason', 'deadline', '--status', 'failed', '--ceiling', $ceiling) + $ceilingHit
     $due = Invoke-Helper -HelperArgs $dueArgs
     Write-CloseLog -Line $due.Text -Day $day
+    Write-CaptureRecord -Mode 'skip' -Reason 'deadline' -Status 'failed' -PlannedCalls $plannedCalls -CallsUsed 0 -UsedToday $usedToday -Cap $nextCap -CapRaised $capRaised -CapFrom $capFrom -CapTo $nextCap -Raw $dry.Text -ProcessExit 1
     exit 0
   }
   $pendingLanded = Save-MarkerPair -Primary $pendingMarker -Fallback $fallbackPending -Body ("pending`r`nrun=" + $runId + "`r`n") -Label 'pending'
   if (-not $pendingLanded) {
     $pendingFailed = Invoke-Helper -HelperArgs @('line', '--reason', 'usage-blocked', '--status', 'failed')
     Write-CloseLog -Line $pendingFailed.Text -Day $day
+    Write-CaptureRecord -Mode 'skip' -Reason 'usage-blocked' -Status 'failed' -PlannedCalls $plannedCalls -CallsUsed 0 -UsedToday $usedToday -Cap $nextCap -CapRaised $capRaised -CapFrom $capFrom -CapTo $nextCap -Raw $dry.Text -ProcessExit 1
     exit 1
   }
-  $apply = Invoke-NodeCapture -NodeArgs @(
+  $applyNodeArgs = @(
     'scripts/capture-published-closes.js', '--nfl-all', '--nhl-all', '--game-lines', '--spreads', '--apply',
     '--max-calls', ([string]([int]$plan.maxCalls)),
     '--max-credits', ([string]([int]$plan.maxCredits))
-  ) -DeadlineIso $deadlineIso -Lock $lock -JobHandle $jobHandle
+  )
+  if ($NflKickoffOverride) { $applyNodeArgs += '--nfl-kickoff-quiet-override' }
+  $apply = Invoke-NodeCapture -NodeArgs $applyNodeArgs -DeadlineIso $deadlineIso -Lock $lock -JobHandle $jobHandle
   if ($apply.Aborted) {
     Remove-PendingMarker
     $applyAborted = Invoke-Helper -HelperArgs @('line', '--reason', 'job', '--status', 'failed')
     Write-CloseLog -Line $applyAborted.Text -Day $day
+    Write-CaptureRecord -Mode 'skip' -Reason 'job' -Status 'failed' -PlannedCalls $plannedCalls -CallsUsed 0 -UsedToday $usedToday -Cap $nextCap -CapRaised $capRaised -CapFrom $capFrom -CapTo $nextCap -Raw $dry.Text -ProcessExit 1
     exit 0
   }
   $extraErrors = '0'
@@ -838,15 +1357,25 @@ try {
       Save-MarkerPair -Primary $blockedMarker -Fallback $fallbackMarker -Body "usage-blocked`r`n" -Label 'blocked' | Out-Null
       $final = Invoke-Helper -HelperArgs @('line', '--reason', 'usage-blocked', '--status', 'failed')
       Write-CloseLog -Line $final.Text -Day $day
+      Write-CaptureRecord -Mode 'skip' -Reason 'usage-blocked' -Status 'failed' -PlannedCalls $plannedCalls -CallsUsed 0 -UsedToday $usedToday -Cap $nextCap -CapRaised $capRaised -CapFrom $capFrom -CapTo $nextCap -Raw $apply.Text -ProcessExit 1
       exit 1
     }
     Remove-PendingMarker
     $final = Invoke-Helper -HelperArgs @('line', '--reason', 'summary-failed', '--status', 'failed')
   }
   Write-CloseLog -Line $final.Text -Day $day
+  $applyCalls = Read-FooterInt -Text $apply.Text -Name 'CALLS_USED'
+  $applyStatus = $footerStatus
+  $applyStatusMatch = [regex]::Match([string]$apply.Text, 'CLOSE_CAPTURE_STATUS=(ok|partial|failed)')
+  if ($applyStatusMatch.Success) { $applyStatus = $applyStatusMatch.Groups[1].Value }
+  $afterUsed = $usedToday + $applyCalls
+  if ($expectedCalls -ge 0) { $afterUsed = $expectedCalls }
+  $outMode = 'apply'
+  if ($NflKickoffOverride) { $outMode = 'nfl_override' }
+  Write-CaptureRecord -Mode $outMode -Reason $reason -Status $applyStatus -PlannedCalls $plannedCalls -CallsUsed $applyCalls -UsedToday $afterUsed -Cap $nextCap -CapRaised $capRaised -CapFrom $capFrom -CapTo $nextCap -Raw $apply.Text -ProcessExit $apply.Code
   exit 0
 } finally {
-  if ($jobHandle -ne [IntPtr]::Zero) {
+  if ($script:JobTypeReady -and $jobHandle -ne [IntPtr]::Zero) {
     [CloseCaptureJob]::CloseHandle($jobHandle) | Out-Null
   }
   if ($lock) { $lock.Dispose() }

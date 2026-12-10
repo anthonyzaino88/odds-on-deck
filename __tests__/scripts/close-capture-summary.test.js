@@ -36,6 +36,7 @@ import {
   settleCapturedChild,
   summarizeCaptureOutput,
   usageWriteVerified,
+  usageFileDayKey,
   windowsTimeZoneOk,
   WINDOWS_TRIGGER_LIMIT,
   writeUsageFile,
@@ -100,6 +101,8 @@ describe('close capture schedule parsing', () => {
     expect(parseUsageText('   \n')).toMatchObject({ ok: false, reason: 'usage-unreadable' })
     expect(parseUsageText('7\n')).toMatchObject({ ok: true, callsUsed: 7, cap: 20 })
     expect(parseUsageText('7\ncap=40\n')).toMatchObject({ ok: true, callsUsed: 7, cap: 40 })
+    expect(usageFileDayKey('2026-11-08.txt')).toBe('2026-11-08')
+    expect(usageFileDayKey('/tmp/inbox/capture-usage-2026-11-08.txt')).toBe('2026-11-08')
     expect(parseUsageText('nope\n')).toMatchObject({ ok: false, reason: 'usage-unreadable' })
     expect(parseUsageText('1\ncap=abc\n')).toMatchObject({ ok: false, reason: 'usage-unreadable' })
     expect(parseUsageText(formatUsageText({ callsUsed: 3, cap: 40 }))).toMatchObject({
@@ -492,7 +495,14 @@ describe('close capture schedule parsing', () => {
     expect(wrapper).toContain('pid=')
     expect(wrapper).toContain('startTicks=')
     expect(wrapper).toContain('Clear-LockPid')
-    expect(wrapper).toContain('schedule-now')
+    expect(wrapper).toContain('SKIP_NO_GAME_SOON')
+    expect(wrapper).toContain('START_TIMES_MISSING')
+    expect(wrapper).toContain('CAP_RAISED')
+    expect(wrapper).toContain('CAP_EXHAUSTED_NO_RAISE')
+    expect(wrapper).toContain('-NowOverride')
+    expect(wrapper).toContain('-NflKickoffOverride')
+    expect(wrapper).toContain('--nfl-kickoff-quiet-override')
+    expect(wrapper).toContain('FindSystemTimeZoneById')
     expect(wrapper).toContain("'remaining'")
     expect(wrapper.match(/HelperArgs @\('deadline'\)/g)).toHaveLength(1)
     expect(wrapper).not.toMatch(/catch\s*\{[^}]*\$jobHandle = \[IntPtr\]::Zero/)
@@ -947,6 +957,13 @@ describe('close capture schedule parsing', () => {
 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clv-cap-'))
     const file = path.join(dir, '2026-11-08.txt')
+    const inboxFile = path.join(dir, 'capture-usage-2026-11-08.txt')
+    const writtenInbox = runHelper([
+      'write-usage', '--file', inboxFile, '--calls', '4', '--cap', '40',
+      '--day', '2026-11-08',
+    ])
+    expect(writtenInbox.status).toBe(0)
+    expect(fs.readFileSync(inboxFile, 'utf8')).toBe('4\ncap=40\n')
     const written = runHelper(['write-usage', '--file', file, '--calls', '4', '--cap', '40'])
     expect(written.status).toBe(0)
     expect(fs.readFileSync(file, 'utf8')).toBe('4\ncap=40\n')

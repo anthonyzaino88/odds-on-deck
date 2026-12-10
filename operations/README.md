@@ -306,9 +306,9 @@ T−34 (early pass) and 09:26 is near-start.
 
 **NFL 8:15 PM ET kickoffs (TNF / MNF):** owner-approved extra close
 capture at about **8:10 PM ET**, opt-in via
-`--nfl-kickoff-quiet-override`. Call `node` directly — do not use
-`scheduled-close-capture.ps1`, which still skips ET minutes 05–15.
-The flag only lifts the quiet-window guard, and only for NFL
+`--nfl-kickoff-quiet-override`. The wrapper accepts the same exception
+as `-NflKickoffOverride` (NFL start 20:11–20:20 ET in start-times.json).
+The Node flag only lifts the quiet-window guard, and only for NFL
 near-start (pre-start) prop and game-line jobs. NHL, MLB, early-pass,
 and in-play games stay skipped. If no NFL near-start game qualifies:
 0 Odds API calls and 0 writes. Budget, cap, ledger, reserve, and
@@ -552,6 +552,32 @@ kill-on-close job. The child is killed at `:04:50` ET, before the quiet
 window, and Node receives that instant as `--deadline`. The task
 `ExecutionTimeLimit` is 48 minutes 50 seconds, the longest gap from a
 `:16` start to the next `:04:50`. The wrapper never retries.
+
+The hour/day grid is replaced by a start-times file. Write it
+read-only from Game, then point the wrapper at the admin inbox
+(default `C:\Users\joann\Desktop\odds on deck admin`):
+
+```bash
+node scripts/ops/write-start-times.js --out "C:\Users\joann\Desktop\odds on deck admin\inbox\start-times.json"
+node scripts/ops/write-start-times.js --out <path> --date 2026-12-10
+node scripts/ops/write-start-times.js --self-test
+```
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/scheduled-close-capture.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/scheduled-close-capture.ps1 -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/scheduled-close-capture.ps1 -NflKickoffOverride
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/scheduled-close-capture.ps1 -AdminRoot "C:\Users\joann\Desktop\odds on deck admin"
+```
+
+The wrapper runs only if a game in that JSON starts within the next
+40 minutes (`now < start <= now+40m`). Missing, unreadable, or
+wrong-`dayKey` files log `START_TIMES_MISSING` and still run. No
+game in that window logs `SKIP_NO_GAME_SOON` and exits 0. Quiet
+`:05–:15` ET still skips unless `-NflKickoffOverride`. Cap raises
+by 20 with no ceiling when remaining is 0 and a game is close;
+otherwise `CAP_EXHAUSTED_NO_RAISE`. Status JSON lands in
+`admin\inbox\capture-status.json` and a JSONL line in `admin\logs`.
 
 1. Dry-run: `node scripts/capture-published-closes.js --nfl-all --nhl-all --game-lines --spreads --dry-run --deadline <iso>`
 2. If that plan is 0 HTTP calls, exit.

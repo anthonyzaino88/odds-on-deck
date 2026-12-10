@@ -225,9 +225,13 @@ npm run capture:published-closes:nfl-all:apply
 # powershell -File scripts/ops/register-close-capture-task.ps1
 # Enabled=false is set before Register-ScheduledTask. Pass -Enable to leave it enabled.
 # Six hourly triggers at :04,:16,:26,:36,:46,:56, from 09:00 through 23:00 local.
-# Windows time zone must be Eastern Standard Time. The wrapper keeps
-# Sunday 09-23, Saturday 12-23, other days 18-23, and kills Node at :04:50 ET.
-# Empty window costs 0 Odds API credits.
+# Windows time zone must be Eastern Standard Time. The wrapper skips :05-:15 ET
+# unless -NflKickoffOverride, gates on admin\inbox\start-times.json (next 40
+# minutes), and kills Node at :04:50 ET. Empty window costs 0 Odds API credits.
+# node scripts/ops/write-start-times.js --out "C:\Users\joann\Desktop\odds on deck admin\inbox\start-times.json"
+# powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/scheduled-close-capture.ps1
+# powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/scheduled-close-capture.ps1 -DryRun
+# powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/scheduled-close-capture.ps1 -NflKickoffOverride
 
 # Export
 npm run export:csv   # Export parlays to CSV
