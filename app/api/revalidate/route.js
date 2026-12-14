@@ -66,12 +66,10 @@ export async function POST(request) {
   const games = unique(Array.isArray(body.games) ? body.games.map(String) : [])
     .filter(isSafeGameId)
 
-  const tagsToRun = unique([
-    ...(scope === 'all' || (tags.length === 0 && paths.length === 0 && games.length === 0)
-      ? [PUBLIC_CACHE_TAG]
-      : []),
-    ...tags,
-  ])
+  // Always drop the shared Data Cache first. revalidatePath alone would
+  // rebuild ISR HTML from still-warm public fetches and bake that stale
+  // payload in for another window.
+  const tagsToRun = unique([PUBLIC_CACHE_TAG, ...tags])
   const pathsToRun = unique([
     ...(scope === 'all' ? PUBLIC_REVALIDATE_PATHS : []),
     ...paths,

@@ -146,7 +146,7 @@ describe('public read-path contracts', () => {
     const api = read('app/api/validation/route.js')
     const admin = read('app/api/validation/update-result/route.js')
     const lib = read('lib/validation.js')
-    expect(page).toMatch(/getValidationRecords\(\{ limit: 50, excludePending: true \}\)/)
+    expect(page).toMatch(/getValidationRecords\(\{ limit: 50, excludePending: true, live: true \}\)/)
     expect(api).toMatch(/excludePending: true/)
     expect(api).toMatch(/parsePublicValidationStatus/)
     expect(api).toMatch(/clampValidationLimit/)

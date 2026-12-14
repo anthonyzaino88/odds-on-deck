@@ -18,8 +18,10 @@ describe('public pages can be ISR without leaking private tracks', () => {
     const src = read('app/validation/page.js')
     expect(src).toMatch(/export const dynamic = 'force-dynamic'/)
     expect(src).toMatch(/searchParams/)
+    expect(src).toMatch(/live: true/)
     expect(src).not.toMatch(/fetchCache = 'force-no-store'/)
     expect(src).not.toMatch(/export const revalidate = 0/)
+    expect(read('lib/validation.js')).toMatch(/options\.live \? supabase : supabasePublic/)
   })
 
   test('public SSR client is tagged ISR fetch, admin stays no-store', () => {
@@ -52,6 +54,7 @@ describe('public pages can be ISR without leaking private tracks', () => {
     expect(route).toMatch(/timingSafeEqual/)
     expect(route).toMatch(/revalidateTag/)
     expect(route).toMatch(/revalidatePath/)
+    expect(route).toMatch(/unique\(\[PUBLIC_CACHE_TAG, \.\.\.tags\]\)/)
     expect(route).not.toMatch(/searchParams\.get\(['"]secret['"]\)/)
     expect(read('scripts/revalidate-site.js')).toMatch(/REVALIDATE_SECRET/)
     expect(read('scripts/revalidate-site.js')).not.toMatch(/console\.\w+\([^)]*\$\{secret\}/)

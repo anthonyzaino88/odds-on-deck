@@ -25,6 +25,7 @@ export const metadata = {
 // searchParams (window / source filters) force request-time rendering.
 // Do not ISR this page: filtered HTML would be wrong for other users,
 // and the filters are not available on /api/validation.
+// force-dynamic does not skip the Data Cache; live: true uses no-store reads.
 export const dynamic = 'force-dynamic'
 
 // Min sample size to show a prop type breakdown (raised to reduce small-sample noise)
@@ -74,16 +75,16 @@ export default async function ValidationDashboard({ searchParams }) {
   const sourceFilter = searchParams?.source || 'all'
   const days = window !== 'all' ? parseInt(window) : undefined
 
-  const statsOpts = { days, minSample: MIN_SAMPLE_SIZE }
+  const statsOpts = { days, minSample: MIN_SAMPLE_SIZE, live: true }
   if (sourceFilter === 'user') statsOpts.sourceGroup = 'user'
   else if (sourceFilter === 'system') statsOpts.sourceGroup = 'system'
 
   const [stats, publishedStats, sidesTotalsStats, fetchedRecords, validationCounts, nflStats, nhlStats, mlbStats] = await Promise.all([
     getValidationStats(statsOpts),
-    getPublishedPicksStats({ days }),
-    getSidesTotalsStats({ days }),
-    getValidationRecords({ limit: 50, excludePending: true }),
-    getValidationCounts(),
+    getPublishedPicksStats({ days, live: true }),
+    getSidesTotalsStats({ days, live: true }),
+    getValidationRecords({ limit: 50, excludePending: true, live: true }),
+    getValidationCounts({ live: true }),
     getValidationStats({ ...statsOpts, sport: 'nfl' }),
     getValidationStats({ ...statsOpts, sport: 'nhl' }),
     getValidationStats({ ...statsOpts, sport: 'mlb' })

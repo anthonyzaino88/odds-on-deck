@@ -61,6 +61,25 @@ describe('POST /api/revalidate', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/game/[id]', 'page')
   })
 
+  test('path-scoped revalidate still drops the public Data Cache tag', async () => {
+    process.env.REVALIDATE_SECRET = 'correct-secret'
+    const res = await post({
+      scope: 'paths',
+      paths: ['/mlb'],
+      games: ['NYR_at_BOS_2026-12-14'],
+    }, { authorization: 'Bearer correct-secret' })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.revalidated.tags).toContain('public-data')
+    expect(body.revalidated.paths).toEqual(expect.arrayContaining([
+      '/mlb',
+      '/game/NYR_at_BOS_2026-12-14',
+    ]))
+    expect(revalidateTag).toHaveBeenCalledWith('public-data')
+    expect(revalidatePath).toHaveBeenCalledWith('/mlb')
+    expect(revalidatePath).toHaveBeenCalledWith('/game/NYR_at_BOS_2026-12-14')
+  })
+
   test('ignores unsafe paths and game ids', async () => {
     process.env.REVALIDATE_SECRET = 'correct-secret'
     const res = await post({

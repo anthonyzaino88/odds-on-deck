@@ -101,7 +101,7 @@ describe('private NHL shadow-published track stays off Published surfaces', () =
     expect(edgeFetch).toMatch(/applyPublicArchiveNotesFilter/)
     expect(edgeFetch).toMatch(/filterPublicArchiveRows/)
 
-    expect(page).toMatch(/getValidationRecords\(\{ limit: 50, excludePending: true \}\)/)
+    expect(page).toMatch(/getValidationRecords\(\{ limit: 50, excludePending: true, live: true \}\)/)
     expect(page).toMatch(/getValidationCounts/)
     expect(api).toMatch(/toPublicValidationRecord/)
     expect(api).toMatch(/getAccuracyByEdge/)

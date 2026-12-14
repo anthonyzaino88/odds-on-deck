@@ -80,6 +80,7 @@ export async function GET(request) {
       gameId,
       status: 'pending',
       excludePrivateShadowPublished: false,
+      live: true,
     })
     
     return NextResponse.json({
