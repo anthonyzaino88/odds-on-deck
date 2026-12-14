@@ -1,3 +1,6 @@
+import { isSupabaseAdminConfigured } from '../lib/supabase.js'
+import { listSitemapGames } from '../lib/public-games.js'
+
 const SITE_URL = 'https://oddsondeck.com'
 const GLOSSARY_SLUGS = [
   'edge',
@@ -7,6 +10,8 @@ const GLOSSARY_SLUGS = [
   'line-shopping',
   'win-probability',
 ]
+
+export const revalidate = 300
 
 export default async function sitemap() {
   const staticPages = [
@@ -18,7 +23,6 @@ export default async function sitemap() {
     { url: `${SITE_URL}/picks`, lastModified: new Date(), changeFrequency: 'daily', priority: 0.9 },
     { url: `${SITE_URL}/props`, lastModified: new Date(), changeFrequency: 'daily', priority: 0.9 },
     { url: `${SITE_URL}/parlays`, lastModified: new Date(), changeFrequency: 'daily', priority: 0.8 },
-    { url: `${SITE_URL}/dfs`, lastModified: new Date(), changeFrequency: 'weekly', priority: 0.3 },
     { url: `${SITE_URL}/validation`, lastModified: new Date(), changeFrequency: 'daily', priority: 0.7 },
     { url: `${SITE_URL}/glossary`, lastModified: new Date(), changeFrequency: 'weekly', priority: 0.6 },
     ...GLOSSARY_SLUGS.map((slug) => ({
@@ -33,33 +37,23 @@ export default async function sitemap() {
 
   let gamePages = []
   try {
-    const { isSupabaseAdminConfigured, supabaseAdmin: supabase } = await import('../lib/supabase-admin.js')
     if (!isSupabaseAdminConfigured()) {
       return [...staticPages]
     }
-
-    // Only include games from the last 30 days — older games have low search value
-    // and waste Google's crawl budget
-    const thirtyDaysAgo = new Date()
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30)
-
-    const { data: games } = await supabase
-      .from('Game')
-      .select('id, date, status')
-      .gte('date', thirtyDaysAgo.toISOString())
-      .order('date', { ascending: false })
-
+    const games = await listSitemapGames()
     const now = new Date()
     const todayStr = now.toISOString().split('T')[0]
+    const isFinal = (status) => String(status || '').toLowerCase() === 'final'
 
-    gamePages = (games || []).map(game => {
+    gamePages = (games || []).map((game) => {
       const gameDate = new Date(game.date)
-      const isToday = gameDate.toISOString().split('T')[0] === todayStr
+      const isToday = !Number.isNaN(gameDate.getTime()) && gameDate.toISOString().split('T')[0] === todayStr
+      const final = isFinal(game.status)
       return {
         url: `${SITE_URL}/game/${game.id}`,
-        lastModified: gameDate,
-        changeFrequency: isToday ? 'hourly' : 'daily',
-        priority: isToday ? 0.7 : 0.5,
+        lastModified: Number.isNaN(gameDate.getTime()) ? now : gameDate,
+        changeFrequency: isToday && !final ? 'hourly' : final ? 'weekly' : 'daily',
+        priority: isToday ? 0.7 : final ? 0.3 : 0.5,
       }
     })
   } catch {

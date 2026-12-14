@@ -7,6 +7,7 @@ export const maxDuration = 30
 
 import { NextResponse } from 'next/server'
 import { getTodaysGames } from '../../../../lib/todays-games.js'
+import { publicCacheHeaders } from '../../../../lib/public-cache.js'
 
 export async function GET() {
   try {
@@ -19,7 +20,7 @@ export async function GET() {
     }
 
     console.log(`📊 Games: MLB=${result.data.mlb.length}, NFL=${result.data.nfl.length} (week), NHL=${result.data.nhl.length}`)
-    return NextResponse.json(result)
+    return NextResponse.json(result, { headers: publicCacheHeaders() })
   } catch (error) {
     console.error('❌ API Error:', error.message)
     const isSupabaseError = error.message?.includes('Supabase') || error.message?.includes('fetch failed') || error.message?.includes('ECONNREFUSED')

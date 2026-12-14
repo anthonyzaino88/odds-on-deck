@@ -78,13 +78,22 @@ npm run record:featured
 # Required after PR-E: homepage / /api/picks no longer insert game-line rows.
 # Requires EdgeSnapshot from step 4.
 npm run record:game-lines
+
+# 7. REQUIRED: bust ISR so the site shows this morning's board
+# Set REVALIDATE_SECRET in Vercel (Production + Preview) and in laptop .env.
+# Never commit the value. Never pass it on the query string.
+npm run revalidate:site
+# or: REVALIDATE_SECRET=... node scripts/revalidate-site.js
 ```
 
 **`record:published` exit 1 is DEGRADED, not a stop.** A full ESPN roster outage for NFL and/or NHL (every guarded prop skipped because the roster could not be fetched) exits `1`. Featured cards and game-lines do not depend on that roster sweep, so `record:featured` and `record:game-lines` must still run. Label the morning **DEGRADED / PARTIAL SUCCESS**, not OK. Parse the `ROSTER_GUARD_STATUS=` line (`ok` or `outage`) plus `unavailable=N` and the per-sport tokens (`nfl=outage`, `nhl=ok`) when present.
 
 **Vercel Build also needs `SUPABASE_SECRET_KEY`.** `sitemap.xml` is
-prerendered and reads `Game` through the admin client. Production-only
-is not enough — set the secret on the Build environment too.
+prerendered and reads `Game` through the public ISR client (same secret,
+short Data Cache). Production-only is not enough — set the secret on the
+Build environment too. Also set `REVALIDATE_SECRET` on Production and
+Preview so `npm run revalidate:site` can refresh cached HTML after this
+job.
 
 ### Before running 006 (RLS lockdown)
 
@@ -640,6 +649,8 @@ the same payload (null if that side is missing). No extra Odds API calls.
 ### During Games (Every 15-30 min)
 ```bash
 node scripts/update-scores-safely.js all
+# Then refresh cached game/hub HTML (live scores are ISR, not per-request)
+npm run revalidate:site
 ```
 MLB: `lib/mlb-live-status.js` maps Live/In Progress (including 9th inning) to
 `in_progress` and only marks `final` on true Final/F/Game Over. If MLB returns

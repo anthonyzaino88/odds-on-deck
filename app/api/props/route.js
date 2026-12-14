@@ -1,6 +1,7 @@
 // Player Props API - Query PlayerPropCache from Supabase
 
 import { NextResponse } from 'next/server'
+import { publicCacheHeaders } from '../../../lib/public-cache.js'
 import { isSupabaseAdminConfigured, supabase } from '../../../lib/supabase.js'
 import { clampPropsLimit } from '../../../lib/api-limits.js'
 import {
@@ -83,7 +84,7 @@ export async function GET(request) {
       success: true,
       props,
       count: props.length
-    })
+    }, { headers: publicCacheHeaders() })
     
   } catch (error) {
     console.error('Error in props API:', error)

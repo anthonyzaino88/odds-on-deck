@@ -4,11 +4,12 @@ import {
   getLatestQuoteUpdatedAt,
   resetQuoteFreshnessColumnCache,
 } from '../../app/api/refresh-status/route.js'
-import { supabase } from '../../lib/supabase.js'
+import { supabaseAdmin as supabase } from '../../lib/supabase-admin.js'
 import { API_CONFIG } from '../../lib/api-usage-manager.js'
 
-jest.mock('../../lib/supabase.js', () => ({
-  supabase: {
+jest.mock('../../lib/supabase-admin.js', () => ({
+  isUsableSupabase: (client) => Boolean(client && typeof client.from === 'function'),
+  supabaseAdmin: {
     from: jest.fn(),
   },
 }))

@@ -40,6 +40,9 @@ jest.mock('../../lib/supabase-admin.js', () => ({
   supabaseAdmin: {
     from: (...args) => from(...args),
   },
+  supabasePublic: {
+    from: (...args) => from(...args),
+  },
 }))
 
 import { getValidationRecords } from '../../lib/validation.js'

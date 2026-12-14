@@ -327,8 +327,10 @@ describe('getGameDetail sibling resolution', () => {
 
   test('game detail page revalidates on a short ISR window and is not force-dynamic', () => {
     const src = readFileSync(join(process.cwd(), 'app/game/[id]/page.js'), 'utf8')
-    expect(src).toMatch(/export const revalidate = 60/)
-    expect(src).not.toMatch(/export const revalidate = 300/)
+    expect(src).toMatch(/export const revalidate = 300/)
+    expect(src).toMatch(/generateStaticParams/)
+    expect(src).toMatch(/listGameStaticParams/)
+    expect(src).not.toMatch(/export const revalidate = 60/)
     expect(src).not.toMatch(/export const revalidate = 0/)
     expect(src).not.toMatch(/force-dynamic/)
     expect(src).not.toMatch(/force-no-store/)

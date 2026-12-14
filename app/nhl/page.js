@@ -10,7 +10,7 @@ export const metadata = {
   },
 }
 
-export const dynamic = 'force-dynamic'
+export const revalidate = 300
 
 export default function NHLPage() {
   return <SportHub sport="nhl" />

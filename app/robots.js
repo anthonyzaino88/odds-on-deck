@@ -4,7 +4,7 @@ export default function robots() {
       {
         userAgent: '*',
         allow: '/',
-        disallow: ['/api/'],
+        disallow: ['/api/', '/dfs'],
       },
     ],
     sitemap: 'https://oddsondeck.com/sitemap.xml',

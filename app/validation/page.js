@@ -22,9 +22,10 @@ export const metadata = {
   },
 }
 
+// searchParams (window / source filters) force request-time rendering.
+// Do not ISR this page: filtered HTML would be wrong for other users,
+// and the filters are not available on /api/validation.
 export const dynamic = 'force-dynamic'
-export const revalidate = 0
-export const fetchCache = 'force-no-store'
 
 // Min sample size to show a prop type breakdown (raised to reduce small-sample noise)
 const MIN_SAMPLE_SIZE = 25

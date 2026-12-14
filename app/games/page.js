@@ -33,9 +33,7 @@ export default function GamesPage() {
         console.log('📋 GamesPage: Fetching games...')
         setLoading(true)
         
-        const response = await fetch('/api/games/today', {
-          cache: 'no-store'
-        })
+        const response = await fetch('/api/games/today')
         
         if (!response.ok) {
           throw new Error(`API returned ${response.status}`)
