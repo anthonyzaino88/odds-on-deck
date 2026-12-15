@@ -93,6 +93,11 @@ describe('public pages can be ISR without leaking private tracks', () => {
       expect(src).toMatch(/changed:/)
     }
     expect(read('scripts/fetch-live-odds.js')).toMatch(/if \(!dryRun\)/)
+    expect(read('scripts/record-mlb-window-props.js')).toMatch(/\} finally \{/)
+    expect(read('scripts/record-game-lines.js')).toMatch(/saved\.graded\?\.length/)
+    expect(read('lib/validation.js')).toMatch(/saved\.graded = graded/)
+    expect(read('lib/notify-public-cache.js')).toMatch(/json\.success !== true/)
+    expect(read('lib/notify-public-cache.js')).toMatch(/redirect: 'manual'/)
     expect(read('lib/notify-public-cache.js')).toMatch(/if \(strict\) throw error/)
   })
 

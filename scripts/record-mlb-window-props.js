@@ -215,35 +215,38 @@ Schedule at :16 and :46 ET, hours ${MLB_RECORD_HOUR_START}–${MLB_RECORD_HOUR_E
   log.log(`📌 Published MLB: recorded ${saved.length}`)
 
   const featured = []
-  for (const request of buildMlbFeaturedRequests(recordableGames)) {
-    const parlays = await generateSimpleParlays({
-      sport: 'mlb',
-      type: request.type,
-      featured: true,
-      maxParlays: 1,
-      legCount: 3,
-      gameId: request.gameId,
-      gameIds: request.gameIds,
+  try {
+    for (const request of buildMlbFeaturedRequests(recordableGames)) {
+      const parlays = await generateSimpleParlays({
+        sport: 'mlb',
+        type: request.type,
+        featured: true,
+        maxParlays: 1,
+        legCount: 3,
+        gameId: request.gameId,
+        gameIds: request.gameIds,
+      })
+      if (!parlays.length) {
+        log.log(`✅ Featured MLB ${request.type}${request.gameId ? ` ${request.gameId}` : ''}: empty`)
+        continue
+      }
+      const results = await persistFeaturedClearedParlays(parlays, { now, mlbGate })
+      for (const result of results) {
+        featured.push(result)
+        log.log(
+          `📌 Featured MLB ${request.type}${request.gameId ? ` ${request.gameId}` : ''}: `
+          + `${result.reason}${result.parlay?.id ? ` (${result.parlay.id})` : ''}`,
+        )
+      }
+    }
+  } finally {
+    // Published rows are already in the DB even if featured throws.
+    const featuredInserted = featured.filter((result) => result?.ok && !result?.skipped).length
+    await refreshPublicCache({
+      changed: saved.length > 0 || featuredInserted > 0,
+      reason: 'record-mlb-window-props',
     })
-    if (!parlays.length) {
-      log.log(`✅ Featured MLB ${request.type}${request.gameId ? ` ${request.gameId}` : ''}: empty`)
-      continue
-    }
-    const results = await persistFeaturedClearedParlays(parlays, { now, mlbGate })
-    for (const result of results) {
-      featured.push(result)
-      log.log(
-        `📌 Featured MLB ${request.type}${request.gameId ? ` ${request.gameId}` : ''}: `
-        + `${result.reason}${result.parlay?.id ? ` (${result.parlay.id})` : ''}`,
-      )
-    }
   }
-
-  const featuredInserted = featured.filter((result) => result?.ok && !result?.skipped).length
-  await refreshPublicCache({
-    changed: saved.length > 0 || featuredInserted > 0,
-    reason: 'record-mlb-window-props',
-  })
 
   return {
     exitCode: 0,

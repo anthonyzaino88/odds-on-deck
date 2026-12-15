@@ -357,4 +357,47 @@ describe('record-mlb-window-props CLI', () => {
       }),
     ])
   })
+
+  test('refreshes public cache after published writes even if featured throws', async () => {
+    const games = [{
+      id: 'NYY_at_BOS_2026-10-11',
+      sport: 'mlb',
+      date: FIRST_PITCH,
+      status: 'scheduled',
+      mlbGameId: '778801',
+    }]
+    const props = [{
+      playerName: 'Aaron Judge',
+      sport: 'mlb',
+      propType: 'player_hits',
+      prediction: 'over',
+      threshold: 1.5,
+      odds: 1.9,
+      probability: 0.58,
+      edge: 0.05,
+      qualityScore: 44,
+      gameId: 'NYY_at_BOS_2026-10-11',
+    }]
+    const refreshPublicCache = jest.fn(async () => ({ ok: true }))
+    await expect(runRecordMlbWindowProps({
+      argv: [],
+      now: new Date('2026-10-11T22:20:00.000Z'),
+      createClient: () => fakeClient({ games, props }),
+      fetchLineup: async () => ({
+        batters: [{ fullName: 'Aaron Judge' }],
+        pitchers: [],
+        probableHome: { fullName: 'Gerrit Cole' },
+        probableAway: null,
+      }),
+      persistPublished: async (rows) => rows,
+      generateFeatured: async () => { throw new Error('featured boom') },
+      persistFeatured: async () => [],
+      refreshPublicCache,
+      log: memoryLog(),
+    })).rejects.toThrow('featured boom')
+    expect(refreshPublicCache).toHaveBeenCalledWith(expect.objectContaining({
+      changed: true,
+      reason: 'record-mlb-window-props',
+    }))
+  })
 })

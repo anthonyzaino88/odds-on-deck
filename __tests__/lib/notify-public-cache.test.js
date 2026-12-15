@@ -63,9 +63,27 @@ describe('notifyPublicCacheRefresh', () => {
     const [url, init] = fetchImpl.mock.calls[0]
     expect(url).toBe('https://oddsondeck.com/api/revalidate')
     expect(init.method).toBe('POST')
+    expect(init.redirect).toBe('manual')
     expect(init.headers.Authorization).toBe('Bearer super-secret-value')
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/super-secret-value/)
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/super-secret-value/)
+  })
+
+  test('does not treat a 200 HTML page as a successful refresh', async () => {
+    const fetchImpl = jest.fn(() => Promise.resolve({
+      ok: true,
+      status: 200,
+      json: async () => { throw new Error('not json') },
+    }))
+    const warn = jest.fn()
+    const result = await notifyPublicCacheRefresh({
+      fetchImpl,
+      env: { NODE_ENV: 'production', REVALIDATE_SECRET: 'secret' },
+      log: { warn, log: jest.fn() },
+    })
+    expect(result.ok).toBe(false)
+    expect(result.status).toBe(200)
+    expect(warn).toHaveBeenCalled()
   })
 })
 
