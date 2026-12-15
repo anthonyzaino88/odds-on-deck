@@ -48,17 +48,13 @@ describe('public pages can be ISR without leaking private tracks', () => {
     expect(page).toMatch(/showModelEdges=\{isPublishedGameLineSport\(game\.sport\)\}/)
   })
 
-  test('on-demand revalidate is secret-protected and does not read query secrets', () => {
-    const route = read('app/api/revalidate/route.js')
-    expect(route).toMatch(/REVALIDATE_SECRET/)
-    expect(route).toMatch(/timingSafeEqual/)
-    expect(route).toMatch(/revalidateTag/)
-    expect(route).toMatch(/revalidatePath/)
-    expect(route).toMatch(/unique\(\[PUBLIC_CACHE_TAG, \.\.\.tags\]\)/)
-    expect(route).not.toMatch(/searchParams\.get\(['"]secret['"]\)/)
-    expect(read('scripts/revalidate-site.js')).toMatch(/REVALIDATE_SECRET/)
-    expect(read('scripts/revalidate-site.js')).not.toMatch(/console\.\w+\([^)]*\$\{secret\}/)
-    expect(read('scripts/revalidate-site.js')).not.toMatch(/console\.\w+\([^)]*process\.env\.REVALIDATE_SECRET/)
+  test('does not ship an on-demand revalidate endpoint or secret', () => {
+    const { existsSync } = require('fs')
+    expect(existsSync(join(process.cwd(), 'app/api/revalidate/route.js'))).toBe(false)
+    expect(existsSync(join(process.cwd(), 'scripts/revalidate-site.js'))).toBe(false)
+    expect(read('package.json')).not.toMatch(/revalidate:site/)
+    expect(read('package.json')).not.toMatch(/REVALIDATE_SECRET/)
+    expect(read('lib/public-cache.js')).not.toMatch(/PUBLIC_REVALIDATE_PATHS/)
   })
 
   test('sitemap is ISR, drops /dfs, and caps recent games', () => {
