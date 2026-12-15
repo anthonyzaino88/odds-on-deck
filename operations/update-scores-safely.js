@@ -18,6 +18,7 @@
  */
 
 import { createScriptSupabaseClient } from '../lib/supabase-script-client.js'
+import { notifyPublicCacheRefresh } from '../lib/notify-public-cache.js'
 import { config } from 'dotenv'
 import { fetchNHLGameDetail } from '../lib/vendors/nhl-stats.js'
 import { fetchNFLGameDetail } from '../lib/vendors/nfl-stats.js'
@@ -217,6 +218,10 @@ async function main() {
   console.log(`  📊 Total updated: ${totalUpdated}`)
   console.log(`  ❌ Total errors: ${totalErrors}`)
   console.log(`${'='.repeat(60)}\n`)
+  await notifyPublicCacheRefresh({
+    changed: totalUpdated > 0,
+    reason: 'update-scores-safely',
+  })
 }
 
 main().catch(console.error)

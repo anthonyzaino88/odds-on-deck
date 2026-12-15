@@ -22,7 +22,8 @@ export async function GET(request) {
         gameId: searchParams.get('gameId'),
         confidence: searchParams.get('confidence'),
         startDate: searchParams.get('startDate'),
-        endDate: searchParams.get('endDate')
+        endDate: searchParams.get('endDate'),
+        live: true,
       }
       
       data = await getValidationStats(options)
@@ -45,16 +46,17 @@ export async function GET(request) {
         endDate: searchParams.get('endDate'),
         limit: clampValidationLimit(searchParams.get('limit')),
         excludePending: true,
+        live: true,
       }
       
       data = (await getValidationRecords(options)).map(toPublicValidationRecord)
     } else if (type === 'accuracy-by-edge') {
       // Get accuracy by edge
-      data = await getAccuracyByEdge()
+      data = await getAccuracyByEdge({ live: true })
     } else if (type === 'most-accurate') {
       // Get most accurate prop types
       const limit = searchParams.get('limit') ? parseInt(searchParams.get('limit')) : 5
-      data = await getMostAccuratePropTypes(limit)
+      data = await getMostAccuratePropTypes(limit, { live: true })
     }
     
     return NextResponse.json({ success: true, data })

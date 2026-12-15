@@ -3,6 +3,7 @@
 import { notFound } from 'next/navigation'
 import Link from 'next/link'
 import { getGameDetail } from '../../../lib/db.js'
+import { listGameStaticParams } from '../../../lib/public-games.js'
 import { formatEdge, formatOdds, formatProbability } from '../../../lib/implied.js'
 import { isPublishedGameLineSport } from '../../../lib/game-lines.js'
 import { isHalftimeStatus, isLiveStatus } from '../../../lib/game-status.js'
@@ -55,7 +56,16 @@ export async function generateMetadata({ params }) {
   }
 }
 
-export const revalidate = 60
+export const revalidate = 300
+export const dynamicParams = true
+
+export async function generateStaticParams() {
+  try {
+    return await listGameStaticParams()
+  } catch {
+    return []
+  }
+}
 
 export default async function GameDetailPage({ params }) {
   const game = await getGameDetail(params.id)

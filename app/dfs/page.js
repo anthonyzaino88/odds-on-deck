@@ -1,8 +1,6 @@
 import Link from 'next/link'
 import { OG_IMAGE } from '../../lib/site-meta'
 
-export const dynamic = 'force-dynamic'
-
 export const metadata = {
   alternates: {
     canonical: 'https://oddsondeck.com/dfs',

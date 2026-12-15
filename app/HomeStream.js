@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { unstable_cache } from 'next/cache'
+import { PAGE_REVALIDATE_SECONDS, PUBLIC_CACHE_TAG, PUBLIC_CACHE_TAGS } from '../lib/public-cache.js'
 import PublishedProofStrip from '../components/PublishedProofStrip'
 import TodaysBoard from '../components/TodaysBoard'
 import { getTodaysGames } from '../lib/todays-games.js'
@@ -23,7 +24,7 @@ function emptyGames() {
 const getCachedTodaysGames = unstable_cache(
   async () => getTodaysGames().catch(() => null),
   ['homepage-todays-games'],
-  { revalidate: 60 },
+  { revalidate: PAGE_REVALIDATE_SECONDS.home, tags: [PUBLIC_CACHE_TAG, PUBLIC_CACHE_TAGS.home] },
 )
 
 export async function HomeProof() {

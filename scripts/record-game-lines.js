@@ -26,6 +26,7 @@
  */
 
 import { config } from 'dotenv'
+import { notifyPublicCacheRefresh } from '../lib/notify-public-cache.js'
 config({ path: '.env.local' })
 
 async function main() {
@@ -79,6 +80,13 @@ async function main() {
   }
 
   console.log(`📌 Game-line shadow track: recorded ${saved.length} private PropValidation row(s) from ${persistBatch.length} candidate line(s)`)
+  // persistGameLines also grades pending public NFL lines, which can
+  // change homepage /api/picks sides-totals stats even when no new
+  // shadow rows were inserted. Shadow-only inserts stay filtered out.
+  await notifyPublicCacheRefresh({
+    changed: saved.length > 0 || Number(saved.graded?.length) > 0,
+    reason: 'record-game-lines',
+  })
 }
 
 main().catch((error) => {

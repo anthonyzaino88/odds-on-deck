@@ -5,6 +5,7 @@ import {
   createSupabaseAdminClient,
   envFlagEnabled,
   noStoreFetch,
+  publicCachedFetch,
   getAdminClientHealth,
   isSupabaseAdminConfigured,
   isUsableSupabase,
@@ -121,6 +122,59 @@ describe('supabase admin key selection', () => {
       'anon-key',
       expect.objectContaining({
         global: { fetch: noStoreFetch },
+      }),
+    )
+  })
+
+  test('publicCachedFetch uses a tagged revalidate window instead of no-store', async () => {
+    const original = global.fetch
+    const mockFetch = jest.fn(() => Promise.resolve(new Response('ok')))
+    global.fetch = mockFetch
+    try {
+      await publicCachedFetch('https://example.supabase.co/rest/v1/Game', {
+        method: 'GET',
+        headers: { Prefer: 'count=exact' },
+        cache: 'no-store',
+      })
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      const init = mockFetch.mock.calls[0][1]
+      expect(init.cache).toBeUndefined()
+      expect(init.next).toEqual({
+        revalidate: 300,
+        tags: ['public-data'],
+      })
+      expect(init.headers).toEqual({ Prefer: 'count=exact' })
+    } finally {
+      global.fetch = original
+    }
+  })
+
+  test('publicCachedFetch keeps writes uncached', async () => {
+    const original = global.fetch
+    const mockFetch = jest.fn(() => Promise.resolve(new Response('ok')))
+    global.fetch = mockFetch
+    try {
+      await publicCachedFetch('https://example.supabase.co/rest/v1/Game', {
+        method: 'POST',
+        body: '{}',
+      })
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://example.supabase.co/rest/v1/Game',
+        expect.objectContaining({ method: 'POST', cache: 'no-store' }),
+      )
+    } finally {
+      global.fetch = original
+    }
+  })
+
+  test('createSupabaseAdminClient accepts a custom fetch wrapper', () => {
+    const createClient = jest.fn(() => ({ tag: 'public' }))
+    createSupabaseAdminClient(secretEnv, createClient, { fetch: publicCachedFetch })
+    expect(createClient).toHaveBeenCalledWith(
+      'https://example.supabase.co',
+      'secret-key',
+      expect.objectContaining({
+        global: { fetch: publicCachedFetch },
       }),
     )
   })

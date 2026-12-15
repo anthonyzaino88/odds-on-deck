@@ -148,7 +148,7 @@ describe('PR-E phase 0 security contracts', () => {
 
   test('server reads go through the admin client module', () => {
     const supabase = read('lib/supabase.js')
-    expect(supabase).toMatch(/supabaseAdmin as supabase/)
+    expect(supabase).toMatch(/supabasePublic as supabase/)
     expect(supabase).toMatch(/supabase-admin/)
     expect(supabase).not.toMatch(/NEXT_PUBLIC_SUPABASE_ANON_KEY/)
 

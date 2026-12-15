@@ -1,5 +1,6 @@
 // Editor's Picks API - Fetch recommended picks with insights
 import { NextResponse } from 'next/server'
+import { publicCacheHeaders } from '../../../lib/public-cache.js'
 import { generateEditorPicks, generateGameLines } from '../../../lib/picks.js'
 import { generateQuickInsight } from '../../../lib/pick-insights.js'
 import { isSupabaseAdminConfigured, supabaseAdmin as supabase } from '../../../lib/supabase-admin.js'
@@ -75,7 +76,7 @@ export async function GET(request) {
       mode: filterMode,
       cohort: 'published',
       slate: todaysBoardSlateState(picks.length),
-    })
+    }, { headers: publicCacheHeaders() })
     
   } catch (error) {
     console.error('Error in picks API:', error)
