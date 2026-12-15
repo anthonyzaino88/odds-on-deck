@@ -48,13 +48,52 @@ describe('public pages can be ISR without leaking private tracks', () => {
     expect(page).toMatch(/showModelEdges=\{isPublishedGameLineSport\(game\.sport\)\}/)
   })
 
-  test('does not ship an on-demand revalidate endpoint or secret', () => {
-    const { existsSync } = require('fs')
-    expect(existsSync(join(process.cwd(), 'app/api/revalidate/route.js'))).toBe(false)
-    expect(existsSync(join(process.cwd(), 'scripts/revalidate-site.js'))).toBe(false)
-    expect(read('package.json')).not.toMatch(/revalidate:site/)
+  test('on-demand refresh is secret-protected and always drops public-data', () => {
+    const route = read('app/api/revalidate/route.js')
+    const cache = read('lib/public-cache.js')
+    expect(route).toMatch(/REVALIDATE_SECRET/)
+    expect(route).toMatch(/timingSafeEqual/)
+    expect(route).toMatch(/status: 503/)
+    expect(route).toMatch(/status: 401/)
+    expect(route).toMatch(/revalidateTag\(tag\)/)
+    expect(route).toMatch(/unique\(\[PUBLIC_CACHE_TAG, \.\.\.tags\]\)/)
+    expect(cache).toMatch(/PUBLIC_REVALIDATE_PATHS/)
+    expect(cache).toMatch(/Vercel-Cache-Tag/)
+    expect(read('package.json')).toMatch(/"revalidate:site": "node scripts\/revalidate-site\.js"/)
     expect(read('package.json')).not.toMatch(/REVALIDATE_SECRET/)
-    expect(read('lib/public-cache.js')).not.toMatch(/PUBLIC_REVALIDATE_PATHS/)
+    expect(read('lib/notify-public-cache.js')).toMatch(/Authorization: `Bearer \$\{secret\}`/)
+    expect(read('lib/notify-public-cache.js')).not.toMatch(/log\.(log|warn|error)\?\.\([^)]*\$\{secret\}/)
+    expect(read('scripts/revalidate-site.js')).not.toMatch(/\$\{secret\}/)
+    expect(read('scripts/revalidate-site.js')).toMatch(/notifyPublicCacheRefresh/)
+    expect(read('scripts/revalidate-site.js')).toMatch(/strict: true/)
+  })
+
+  test('public GET APIs send the CDN tag the refresh deletes', () => {
+    for (const file of ['app/api/games/today/route.js', 'app/api/picks/route.js', 'app/api/props/route.js']) {
+      expect(read(file)).toMatch(/publicCacheHeaders\(\)/)
+    }
+    expect(read('lib/public-cache.js')).toMatch(/VERCEL_CACHE_TAG_HEADER/)
+    expect(read('lib/public-cache.js')).toMatch(/PUBLIC_CACHE_TAG/)
+  })
+
+  test('persist and score jobs refresh after a public write and ignore refresh failures', () => {
+    const jobs = [
+      'scripts/fetch-live-odds.js',
+      'scripts/record-published-props.js',
+      'scripts/record-featured-parlays.js',
+      'scripts/record-mlb-window-props.js',
+      'scripts/record-game-lines.js',
+      'scripts/calculate-game-edges.js',
+      'scripts/update-scores-safely.js',
+      'operations/update-scores-safely.js',
+    ]
+    for (const file of jobs) {
+      const src = read(file)
+      expect(src).toMatch(/notifyPublicCacheRefresh/)
+      expect(src).toMatch(/changed:/)
+    }
+    expect(read('scripts/fetch-live-odds.js')).toMatch(/if \(!dryRun\)/)
+    expect(read('lib/notify-public-cache.js')).toMatch(/if \(strict\) throw error/)
   })
 
   test('sitemap is ISR, drops /dfs, and caps recent games', () => {

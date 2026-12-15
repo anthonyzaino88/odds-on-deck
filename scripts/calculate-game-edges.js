@@ -11,6 +11,7 @@ import { ensurePrismaClient } from '../lib/prisma-preflight.js'
 import crypto from 'crypto'
 import { createScriptSupabaseClient } from '../lib/supabase-script-client.js'
 import { isMissingInjuryTableError } from '../lib/injury-availability.js'
+import { notifyPublicCacheRefresh } from '../lib/notify-public-cache.js'
 
 config({ path: '.env.local' })
 
@@ -226,6 +227,10 @@ async function calculateEdgesForToday() {
     console.log(`   ✅ Processed: ${processed} games`)
     console.log(`   ❌ Errors: ${errors}`)
     console.log(`\n✅ Edge calculation complete!\n`)
+    await notifyPublicCacheRefresh({
+      changed: processed > 0,
+      reason: 'calculate-game-edges',
+    })
     
   } catch (error) {
     console.error('❌ Fatal error:', error)

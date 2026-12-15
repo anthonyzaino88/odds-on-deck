@@ -28,6 +28,7 @@
  */
 
 import { createScriptSupabaseClient } from '../lib/supabase-script-client.js'
+import { notifyPublicCacheRefresh } from '../lib/notify-public-cache.js'
 import { config } from 'dotenv'
 import {
   eventCommenceMs,
@@ -1677,6 +1678,13 @@ async function main() {
     console.log(`✅ Complete! API calls used: ${apiCallsToday}`)
     getOddsBudget().logSummary()
     console.log('='.repeat(60))
+
+    if (!dryRun) {
+      await notifyPublicCacheRefresh({
+        changed: true,
+        reason: 'fetch-live-odds',
+      })
+    }
     
   } catch (error) {
     console.error('\n❌ Fatal error:', error.message)

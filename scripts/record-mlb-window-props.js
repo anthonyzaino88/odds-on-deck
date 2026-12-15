@@ -37,6 +37,7 @@ import {
 } from '../lib/mlb-recording-window.js'
 import { isDeadStatus } from '../lib/game-status.js'
 import { fetchMlbConfirmedLineup, isMlbStatsDoubleheader } from '../lib/mlb-confirmed-lineup.js'
+import { notifyPublicCacheRefresh } from '../lib/notify-public-cache.js'
 
 config({ path: '.env.local' })
 
@@ -59,6 +60,7 @@ export async function runRecordMlbWindowProps({
   generateFeatured,
   persistFeatured,
   log = console,
+  refreshPublicCache = notifyPublicCacheRefresh,
 } = {}) {
   const args = parseRecordMlbWindowArgs(argv)
   const hourStart = args.postseason ? MLB_RECORD_HOUR_START_POSTSEASON : MLB_RECORD_HOUR_START
@@ -236,6 +238,12 @@ Schedule at :16 and :46 ET, hours ${MLB_RECORD_HOUR_START}–${MLB_RECORD_HOUR_E
       )
     }
   }
+
+  const featuredInserted = featured.filter((result) => result?.ok && !result?.skipped).length
+  await refreshPublicCache({
+    changed: saved.length > 0 || featuredInserted > 0,
+    reason: 'record-mlb-window-props',
+  })
 
   return {
     exitCode: 0,

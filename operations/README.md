@@ -86,8 +86,13 @@ npm run record:game-lines
 prerendered and reads `Game` through the public ISR client (same secret,
 short Data Cache). Production-only is not enough — set the secret on the
 Build environment too. Public HTML (home, hubs, `/game/[id]`) is ISR at
-5 minutes, so the morning board appears on the next regeneration without
-an on-demand revalidate call.
+5 minutes as a fallback. Persist and score jobs POST `/api/revalidate`
+after a successful public write (never fails the job). That call
+`revalidateTag('public-data')`, which also drops CDN-cached
+`/api/games/today`, `/api/picks`, and `/api/props` responses tagged
+`Vercel-Cache-Tag: public-data`. Set `REVALIDATE_SECRET` in Vercel
+(Production + Preview) and in the Spectre `.env.local`. Never print the
+value. Manual fallback: `npm run revalidate:site`.
 
 ### Before running 006 (RLS lockdown)
 

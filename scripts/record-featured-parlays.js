@@ -14,6 +14,7 @@
  */
 
 import { config } from 'dotenv'
+import { notifyPublicCacheRefresh } from '../lib/notify-public-cache.js'
 config({ path: '.env.local' })
 
 async function main() {
@@ -53,6 +54,10 @@ async function main() {
   }
 
   console.log(`📌 Featured track: inserted ${inserted}, already snapped ${skipped}, empty slots ${empty}`)
+  await notifyPublicCacheRefresh({
+    changed: inserted > 0,
+    reason: 'record-featured-parlays',
+  })
 }
 
 main().catch((error) => {

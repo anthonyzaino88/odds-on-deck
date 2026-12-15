@@ -20,6 +20,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from 'dotenv'
 import { formatRosterGuardStatusLine } from '../lib/event-roster-eligibility.js'
+import { notifyPublicCacheRefresh } from '../lib/notify-public-cache.js'
 config({ path: '.env.local' })
 
 export function publishedRosterOutageExit(result) {
@@ -30,6 +31,7 @@ export async function runRecordPublishedProps({
   persist,
   log = console.log,
   error = console.error,
+  refreshPublicCache = notifyPublicCacheRefresh,
 } = {}) {
   const persistFn = persist || (await import('../lib/validation.js')).persistPublishedEligibleFromCache
   const saved = await persistFn()
@@ -38,6 +40,10 @@ export async function runRecordPublishedProps({
     log(`📌 Roster guard: unavailable=${saved.unavailableCount}`)
   }
   log(formatRosterGuardStatusLine(saved.rosterGuard || saved))
+  await refreshPublicCache({
+    changed: Number(saved?.length) > 0,
+    reason: 'record-published-props',
+  })
   if (saved.rosterOutage) {
     error('🚨 Roster guard outage: every prop skipped because ESPN roster was unavailable')
     return { saved, exitCode: 1 }
