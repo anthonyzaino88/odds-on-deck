@@ -18,6 +18,10 @@ import {
   shouldRecaptureStoredClose,
 } from '../../scripts/capture-published-closes.js'
 import { createOddsApiBudget } from '../../lib/odds-api-budget.js'
+import {
+  parseCaptureOutput,
+  planScheduledCapture,
+} from '../../scripts/ops/close-capture-summary.mjs'
 
 function memoryLog() {
   const lines = []
@@ -26,6 +30,34 @@ function memoryLog() {
     log: (...args) => lines.push(args.join(' ')),
     error: (...args) => lines.push(args.join(' ')),
   }
+}
+
+function expectZeroWorkDryRunOutput(log, {
+  message,
+  status = 'ok',
+} = {}) {
+  const text = log.lines.join('\n')
+  expect(text).toMatch(message)
+  expect(text).toMatch(/Odds API HTTP calls this run: 0/)
+  expect(text).toMatch(/Odds API credits this run: 0/)
+  expect(text).toMatch(new RegExp(`CLOSE_CAPTURE_STATUS=${status}`))
+  expect(text).toMatch(/(?:^|\n)CALLS_USED=0(?:\n|$)/)
+  expect(text).toMatch(/(?:^|\n)CREDITS_USED=0(?:\n|$)/)
+  expect(text.match(/Odds API HTTP calls this run:/g)).toHaveLength(1)
+  const parsed = parseCaptureOutput(text)
+  expect(parsed).toMatchObject({
+    planned: 0,
+    plannedKnown: true,
+    callsUsed: 0,
+    callsUsedPresent: true,
+    status,
+  })
+  expect(planScheduledCapture({
+    planned: parsed.planned,
+    plannedKnown: parsed.plannedKnown,
+    callsUsed: 0,
+    cap: 40,
+  })).toMatchObject({ action: 'exit', reason: 'nothing-planned' })
 }
 
 function publishedPick(overrides = {}) {
@@ -354,6 +386,10 @@ describe('runCapturePublishedCloses', () => {
     expect(log.lines.join('\n')).toMatch(/quiet period/)
     expect(log.lines.join('\n')).toMatch(/CLOSE_CAPTURE_STATUS=partial/)
     expect(log.lines.join('\n')).toMatch(/CLOSE_CAPTURE_QUIET_OVERRIDE=off/)
+    expectZeroWorkDryRunOutput(log, {
+      message: /quiet period/,
+      status: 'partial',
+    })
   })
 
   test('dry-run lists in-window picks and never fetches or writes', async () => {
@@ -694,9 +730,15 @@ describe('runCapturePublishedCloses', () => {
       apiKey: 'test-key',
       log,
     })
-    expect(result).toMatchObject({ exitCode: 0, calls: 0, skippedDisabled: true })
+    expect(result).toMatchObject({
+      exitCode: 0,
+      calls: 0,
+      skippedDisabled: true,
+      plannedCalls: 0,
+    })
     expect(fetchEventOdds).not.toHaveBeenCalled()
     expect(log.lines[0]).toBe('MODE: APPLY')
+    expectZeroWorkDryRunOutput(log, { message: /close capture disabled/ })
   })
 
   test('--max-calls 0 does not fetch and does not probe', async () => {
@@ -741,7 +783,12 @@ describe('runCapturePublishedCloses', () => {
       expect(fetchEventOdds).not.toHaveBeenCalled()
       expect(probeQuota).not.toHaveBeenCalled()
       expect(result.calls).toBe(0)
+      expect(result.plannedCalls).toBe(0)
       expect(log.lines.join('\n')).toMatch(/:04:50 ET/)
+      expectZeroWorkDryRunOutput(log, {
+        message: /:04:50 ET/,
+        status: 'partial',
+      })
     }
   })
 
@@ -857,10 +904,72 @@ describe('runCapturePublishedCloses', () => {
       apiKey: 'test-key',
       log: memoryLog(),
     })
-    expect(result).toMatchObject({ exitCode: 0, calls: 0 })
+    expect(result).toMatchObject({ exitCode: 0, calls: 0, plannedCalls: 0 })
     expect(result.creditsUsed ?? 0).toBe(0)
     expect(probeQuota).not.toHaveBeenCalled()
     expect(fetchEventOdds).not.toHaveBeenCalled()
+  })
+
+  test('empty-window dry-run prints planned HTTP calls 0 so parsers do not treat it as plan-unknown', async () => {
+    const fetchEventOdds = jest.fn()
+    const probeQuota = jest.fn()
+    const log = memoryLog()
+    const result = await runCapturePublishedCloses({
+      argv: ['--nfl-all', '--nhl-all', '--game-lines', '--spreads', '--dry-run'],
+      now: IN_WINDOW,
+      createClient: () => mockClient({ games: [] }),
+      fetchEventOdds,
+      probeQuota,
+      log,
+    })
+    expect(result).toMatchObject({
+      exitCode: 0,
+      calls: 0,
+      creditsUsed: 0,
+      plannedCalls: 0,
+      plannedCredits: 0,
+      captureStatus: 'ok',
+    })
+    expect(fetchEventOdds).not.toHaveBeenCalled()
+    expect(probeQuota).not.toHaveBeenCalled()
+    expectZeroWorkDryRunOutput(log, { message: /No games in the close-capture window/ })
+  })
+
+  test('games just outside T-35..T-1 still print planned HTTP calls 0 on dry-run', async () => {
+    const cases = [
+      {
+        name: 'T-36',
+        now: new Date('2026-07-15T22:46:00.000Z'),
+        date: '2026-07-15T23:22:00.000Z',
+      },
+      {
+        name: 'T-1 edge',
+        now: new Date('2026-07-15T23:39:00.000Z'),
+        date: '2026-07-15T23:40:00.000Z',
+      },
+    ]
+    for (const { now, date } of cases) {
+      const fetchEventOdds = jest.fn()
+      const log = memoryLog()
+      const result = await runCapturePublishedCloses({
+        argv: ['--nfl-all', '--nhl-all', '--game-lines', '--spreads', '--dry-run'],
+        now,
+        createClient: () => mockClient({
+          games: [windowGame({ date })],
+        }),
+        fetchEventOdds,
+        log,
+      })
+      expect(result).toMatchObject({
+        exitCode: 0,
+        calls: 0,
+        plannedCalls: 0,
+        captureStatus: 'ok',
+      })
+      expect(result.openPicks || []).toHaveLength(0)
+      expect(fetchEventOdds).not.toHaveBeenCalled()
+      expectZeroWorkDryRunOutput(log, { message: /No games in the close-capture window/ })
+    }
   })
 
   test('skips live, final, and postponed games even when the start is in-window', async () => {
@@ -1723,6 +1832,8 @@ describe('runCapturePublishedCloses', () => {
     expect(result.exitCode).toBe(0)
     expect(result.help).toBe(true)
     expect(log.lines.at(-1)).toBe('CALLS_USED=0')
+    expect(log.lines.join('\n')).not.toMatch(/Odds API HTTP calls this run/)
+    expect(log.lines).not.toContain('CREDITS_USED=0')
   })
 
   test('already-captured NFL game lines are not refetched when props are done', async () => {
@@ -4014,6 +4125,9 @@ describe('--nfl-kickoff-quiet-override', () => {
     expect(log.lines.join('\n')).toMatch(/found no NFL near-start games/)
     expect(log.lines.join('\n')).toMatch(/CLOSE_CAPTURE_QUIET_OVERRIDE=nfl_kickoff jobs=0/)
     expect(log.lines.join('\n')).toMatch(/CLOSE_CAPTURE_SKIPPED_QUIET=[1-9]/)
+    expectZeroWorkDryRunOutput(log, {
+      message: /found no NFL near-start games/,
+    })
   })
 
   test('flag outside the quiet window is a no-op and runs the normal plan', async () => {

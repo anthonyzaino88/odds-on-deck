@@ -418,6 +418,20 @@ export async function runCapturePublishedCloses({
   )
   const missingGameIds = []
   const missingMarketNotes = []
+  // Dry-run callers parse "Odds API HTTP calls this run". Emit it once from
+  // done() so 0-work early exits (empty window, quiet, deadline) are
+  // planned=0, not a missing line that looks like plan-unknown.
+  let plannedRunTotalsLogged = false
+  let loggedPlannedCalls = 0
+  let loggedPlannedCredits = 0
+  const logPlannedRunTotals = ({ calls = 0, credits = 0 } = {}) => {
+    loggedPlannedCalls = Number(calls) || 0
+    loggedPlannedCredits = Number(credits) || 0
+    if (plannedRunTotalsLogged) return
+    plannedRunTotalsLogged = true
+    log.log(`Odds API HTTP calls this run: ${loggedPlannedCalls}`)
+    log.log(`Odds API credits this run: ${loggedPlannedCredits} (markets × regions=${regionCount})`)
+  }
   const done = (result) => {
     const captured = result.captured ?? (result.updates?.length || 0)
     const skippedClosed = Number(result.skippedAlreadyClosed ?? skippedAlreadyClosed) || 0
@@ -431,6 +445,8 @@ export async function runCapturePublishedCloses({
     ) || 0
     const skippedWindow = result.skippedWindow ?? 0
     const credits = result.creditsUsed ?? 0
+    const plannedCalls = result.plannedCalls ?? loggedPlannedCalls
+    const plannedCredits = result.plannedCredits ?? loggedPlannedCredits
     const overrideJobs = Number(
       result.quietOverrideJobs != null ? result.quietOverrideJobs : quietOverrideJobs,
     ) || 0
@@ -444,6 +460,9 @@ export async function runCapturePublishedCloses({
       } else {
         captureStatus = CLOSE_CAPTURE_STATUS_OK
       }
+    }
+    if (!result.help) {
+      logPlannedRunTotals({ calls: plannedCalls, credits: plannedCredits })
     }
     log.log(formatCloseCaptureStatus(captureStatus))
     log.log(formatCloseCaptureCounts({
@@ -476,7 +495,7 @@ export async function runCapturePublishedCloses({
     emitOddsBudgetStatus(oddsBudget.status(), log)
     log.log(formatOddsCreditsUsed(oddsBudget.runCredits()))
     log.log(formatOddsCreditsRemaining(oddsBudget.remaining()))
-    if (result.plannedCredits != null || result.creditsUsed != null) {
+    if (!result.help) {
       log.log(formatCreditsUsed(result.creditsUsed ?? 0))
     }
     log.log(formatCallsUsed(result.calls ?? 0))
@@ -490,6 +509,8 @@ export async function runCapturePublishedCloses({
       skippedWindow,
       skippedAlreadyClosed: skippedClosed,
       creditsUsed: credits,
+      plannedCalls,
+      plannedCredits,
       quietOverrideActive,
       quietOverrideJobs: overrideJobs,
     }
@@ -1012,8 +1033,7 @@ check, plus planned credits. CALLS_USED=<n> / CREDITS_USED=<n>.`)
     `Game-line reserved slots remaining: ${oddsBudget.remainingGameLineSlots?.() ?? '?'}`
     + ` (ODDS_GAME_LINE_RESERVED_SLOTS, default ${oddsBudget.config?.gameLineReservedSlots ?? '?'})`,
   )
-  log.log(`Odds API HTTP calls this run: ${reportedCalls}`)
-  log.log(`Odds API credits this run: ${reportedCredits} (markets × regions=${regionCount})`)
+  logPlannedRunTotals({ calls: reportedCalls, credits: reportedCredits })
   log.log(`Daily capture cap remaining: ${remainingCaptures ?? '?'} (ODDS_CLOSE_CAPTURE_DAILY_CAP)`)
   log.log(`1 HTTP call per game. Credits = markets × regions (${regions.join(',')}), not the morning 10-market slate.`)
   if (args.gameLines) {
