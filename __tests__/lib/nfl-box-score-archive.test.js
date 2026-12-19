@@ -1,3 +1,4 @@
+import { fork } from 'node:child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -38,6 +39,50 @@ import {
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ood-nfl-archive-'))
+}
+
+const ARCHIVE_RACE_CHILD = path.join(process.cwd(), '__tests__', 'helpers', 'archive-race-child.mjs')
+
+function runArchiveChild(config, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    const child = fork(ARCHIVE_RACE_CHILD, [JSON.stringify(config)], {
+      execArgv: [],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    })
+    let out = ''
+    let err = ''
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      reject(new Error(`archive child timed out\n${err}\n${out}`))
+    }, timeoutMs)
+    child.stdout.on('data', (chunk) => {
+      out += chunk
+    })
+    child.stderr.on('data', (chunk) => {
+      err += chunk
+    })
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.on('exit', () => {
+      clearTimeout(timer)
+      const line = out.trim().split('\n').filter(Boolean).pop()
+      if (!line) {
+        reject(new Error(`archive child produced no result\n${err}\n${out}`))
+        return
+      }
+      resolve(JSON.parse(line))
+    })
+  })
+}
+
+async function waitForFiles(paths, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
+  while (paths.some((p) => !fs.existsSync(p))) {
+    if (Date.now() > deadline) throw new Error(`missing ready files: ${paths.join(', ')}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
 }
 
 describe('NFL archival parser', () => {
@@ -423,6 +468,48 @@ describe('versioned NFL archive writes', () => {
     expect(result.wrote).toBe(false)
     expect(result.reason).toBe('incomplete_observation')
     expect(fs.existsSync(path.join(dir, 'index.jsonl'))).toBe(false)
+  })
+
+  test('overlapping writers skip an already-saved identical version instead of duplicating index rows', async () => {
+    const goPath = path.join(dir, 'go')
+    const readyA = path.join(dir, 'ready-a')
+    const readyB = path.join(dir, 'ready-b')
+    const started = [
+      runArchiveChild({
+        mode: 'write-nfl',
+        archiveRoot: dir,
+        fetchedAt: '2026-12-17T13:16:54.238Z',
+        readyPath: readyA,
+        goPath,
+      }),
+      runArchiveChild({
+        mode: 'write-nfl',
+        archiveRoot: dir,
+        fetchedAt: '2026-12-17T13:16:55.442Z',
+        readyPath: readyB,
+        goPath,
+      }),
+    ]
+    await waitForFiles([readyA, readyB])
+    fs.writeFileSync(goPath, 'go')
+    const results = await Promise.all(started)
+    expect(results.map((r) => r.ok)).toEqual([true, true])
+    const writes = results.map((r) => r.result)
+    expect(writes.every((w) => w.code !== 'JSONL_PARTIAL_WRITE')).toBe(true)
+    expect(writes.filter((w) => w.wrote).length).toBe(1)
+    expect(writes.filter((w) => w.reason === 'identical').length).toBe(1)
+    expect(writes.map((w) => w.version).sort()).toEqual([1, 1])
+
+    const index = loadNflArchiveIndex(dir)
+    expect(index.corrupt).toEqual([])
+    expect(index.records).toHaveLength(1)
+    expect(index.records[0].version).toBe(1)
+    expect(index.records[0].provider_event_id).toBe(COMPLETED_EVENT_ID)
+    expect(fs.existsSync(path.join(dir, 'raw', COMPLETED_EVENT_ID, 'v1.json'))).toBe(true)
+    expect(fs.existsSync(path.join(dir, 'raw', COMPLETED_EVENT_ID, 'v2.json'))).toBe(false)
+    expect(fs.existsSync(path.join(dir, 'index.jsonl.lock'))).toBe(false)
+    const verified = verifyNflArchiveVersion(dir, index.records[0])
+    expect(verified.healthy).toBe(true)
   })
 })
 
