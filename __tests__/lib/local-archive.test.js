@@ -444,6 +444,32 @@ describe('appendJsonl', () => {
     expect(fs.existsSync(lockPath)).toBe(false)
   })
 
+  test('persistent EACCES without a sidecar is not reported as a lock timeout', () => {
+    const file = path.join(dir, 'index.jsonl')
+    const realOpen = fs.openSync.bind(fs)
+    const spy = jest.spyOn(fs, 'openSync').mockImplementation((p, flag, ...rest) => {
+      if (flag === 'wx') {
+        const err = new Error('EACCES')
+        err.code = 'EACCES'
+        throw err
+      }
+      return realOpen(p, flag, ...rest)
+    })
+    const started = Date.now()
+    try {
+      try {
+        withArchiveFileLock(file, () => 'held', { waitMs: 5000, pollMs: 10, staleMs: 60_000 })
+        throw new Error('expected EACCES')
+      } catch (err) {
+        expect(err.code).toBe('EACCES')
+        expect(err).not.toBeInstanceOf(ArchiveWriteError)
+      }
+    } finally {
+      spy.mockRestore()
+    }
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
   test('wx EPERM during lock handoff is retried', () => {
     const file = path.join(dir, 'index.jsonl')
     const realOpen = fs.openSync.bind(fs)
