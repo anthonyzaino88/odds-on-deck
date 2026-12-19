@@ -125,7 +125,7 @@ Later the same day or mid-week, run the **same** archive command again. Identica
 
 ### JSONL append recovery (prop-line cleanup + NFL index)
 
-Verified appends refuse to write if the existing file is truncated or has unparseable lines. They then prove the **on-disk** file (not the payload in isolation) contains the prior records plus the new ones. On failure, damaged bytes stay on disk.
+Verified appends take a cross-process lock (`<file>.lock` via exclusive `wx` create, Windows and Linux) and refuse to write if the existing file is truncated or has unparseable lines. They then prove the **on-disk** file still starts with the prior bytes and contains the new rows as complete JSONL. Extra complete lines from an overlapping writer are not treated as corruption. On failure, damaged bytes stay on disk. NFL writes re-read `index.jsonl` under the same folder lock and skip an already-saved identical version.
 
 1. **Do not** run cache cleanup / delete the DB source.
 2. Copy the damaged file aside (`*.jsonl.damaged`).

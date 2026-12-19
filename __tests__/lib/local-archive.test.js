@@ -1,3 +1,4 @@
+import { fork } from 'node:child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -5,7 +6,9 @@ import {
   ArchiveWriteError,
   appendJsonl,
   appendJsonlRecords,
+  appendJsonlToFile,
   appendJsonlVerified,
+  archiveLockPath,
   dailyJsonlFilename,
   filterClosingOddsForResearchArchive,
   groupRowsByUtcDay,
@@ -18,7 +21,53 @@ import {
   shouldArchiveBoxScore,
   boxScoreArchiveRows,
   toUtcDayStamp,
+  verifyJsonlAppendResult,
+  withArchiveFileLock,
 } from '../../lib/local-archive.js'
+
+const ARCHIVE_RACE_CHILD = path.join(process.cwd(), '__tests__', 'helpers', 'archive-race-child.mjs')
+
+function runArchiveChild(config, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    const child = fork(ARCHIVE_RACE_CHILD, [JSON.stringify(config)], {
+      execArgv: [],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    })
+    let out = ''
+    let err = ''
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      reject(new Error(`archive child timed out\n${err}\n${out}`))
+    }, timeoutMs)
+    child.stdout.on('data', (chunk) => {
+      out += chunk
+    })
+    child.stderr.on('data', (chunk) => {
+      err += chunk
+    })
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.on('exit', () => {
+      clearTimeout(timer)
+      const line = out.trim().split('\n').filter(Boolean).pop()
+      if (!line) {
+        reject(new Error(`archive child produced no result\n${err}\n${out}`))
+        return
+      }
+      resolve(JSON.parse(line))
+    })
+  })
+}
+
+async function waitForFiles(paths, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
+  while (paths.some((p) => !fs.existsSync(p))) {
+    if (Date.now() > deadline) throw new Error(`missing ready files: ${paths.join(', ')}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ood-archive-'))
@@ -174,6 +223,298 @@ describe('appendJsonl', () => {
     expect(lines).toHaveLength(2)
     expect(JSON.parse(lines[0])).toEqual({ game_id: 'g1' })
     expect(JSON.parse(lines[1])).toEqual({ game_id: 'g2' })
+    expect(fs.existsSync(archiveLockPath(first.file))).toBe(false)
+  })
+
+  test('post-append verify accepts another writer\'s complete JSONL after our payload', () => {
+    const before = `${JSON.stringify({ game_id: 'g1' })}\n`
+    const rows = [{ game_id: 'g2' }]
+    const extra = `${JSON.stringify({ game_id: 'g3', fetched_at: '2026-12-17T13:16:55.442Z' })}\n`
+    const actual = before + `${JSON.stringify(rows[0])}\n` + extra
+    const result = verifyJsonlAppendResult({
+      before,
+      rows,
+      actual,
+      filePath: path.join(dir, 'index.jsonl'),
+    })
+    expect(result.written).toBe(1)
+    expect(result.records).toEqual(rows)
+  })
+
+  test('post-append verify accepts another writer\'s complete JSONL before our payload', () => {
+    const before = `${JSON.stringify({ game_id: 'g1' })}\n`
+    const rows = [{ game_id: 'g2', fetched_at: '2026-12-17T13:16:55.442Z' }]
+    const other = `${JSON.stringify({ game_id: 'g2', fetched_at: '2026-12-17T13:16:54.238Z' })}\n`
+    const actual = before + other + `${JSON.stringify(rows[0])}\n`
+    const result = verifyJsonlAppendResult({
+      before,
+      rows,
+      actual,
+      filePath: path.join(dir, 'index.jsonl'),
+    })
+    expect(result.written).toBe(1)
+    expect(result.records).toEqual(rows)
+    expect(inspectJsonlText(actual).records).toHaveLength(3)
+  })
+
+  test('post-append verify still flags a truncated payload as a partial write', () => {
+    const before = `${JSON.stringify({ game_id: 'g1' })}\n`
+    const rows = [{ game_id: 'g2-long-enough' }]
+    const payload = `${JSON.stringify(rows[0])}\n`
+    try {
+      verifyJsonlAppendResult({
+        before,
+        rows,
+        actual: before + payload.slice(0, 8),
+        filePath: path.join(dir, 'index.jsonl'),
+      })
+      throw new Error('expected ArchiveWriteError')
+    } catch (err) {
+      expect(err).toBeInstanceOf(ArchiveWriteError)
+      expect(err.code).toBe('JSONL_PARTIAL_WRITE')
+      expect(err.message).toMatch(/Partial write preserved/)
+    }
+  })
+
+  test('post-append verify flags a truncated extra tail after a complete append', () => {
+    const before = `${JSON.stringify({ game_id: 'g1' })}\n`
+    const rows = [{ game_id: 'g2' }]
+    const actual = before + `${JSON.stringify(rows[0])}\n` + '{"interrupted":'
+    try {
+      verifyJsonlAppendResult({
+        before,
+        rows,
+        actual,
+        filePath: path.join(dir, 'index.jsonl'),
+      })
+      throw new Error('expected ArchiveWriteError')
+    } catch (err) {
+      expect(err).toBeInstanceOf(ArchiveWriteError)
+      expect(err.code).toBe('JSONL_ON_DISK_UNREADABLE')
+    }
+  })
+
+  test('post-append verify flags a damaged prefix as a partial write', () => {
+    const before = `${JSON.stringify({ game_id: 'g1' })}\n`
+    const rows = [{ game_id: 'g2' }]
+    expect(() =>
+      verifyJsonlAppendResult({
+        before,
+        rows,
+        actual: `${JSON.stringify({ game_id: 'corrupted' })}\n${JSON.stringify(rows[0])}\n`,
+        filePath: path.join(dir, 'index.jsonl'),
+      })
+    ).toThrow(/Partial write preserved/)
+  })
+
+  test('appendJsonlVerified does not treat a concurrent extra JSONL line as corruption', () => {
+    const first = appendJsonlVerified(dir, 'box-scores', [{ game_id: 'g1' }], '2026-09-10')
+    const realAppend = fs.appendFileSync.bind(fs)
+    const spy = jest.spyOn(fs, 'appendFileSync').mockImplementation((p, data, enc) => {
+      realAppend(p, JSON.stringify({ game_id: 'other', fetched_at: '2026-12-17T13:16:54.238Z' }) + '\n', enc)
+      realAppend(p, data, enc)
+    })
+    try {
+      const second = appendJsonlVerified(dir, 'box-scores', [{ game_id: 'g2' }], '2026-09-10')
+      expect(second.written).toBe(1)
+      expect(second.records).toEqual([{ game_id: 'g2' }])
+    } finally {
+      spy.mockRestore()
+    }
+    const parsed = inspectJsonlText(fs.readFileSync(first.file, 'utf8'))
+    expect(parsed.appendable).toBe(true)
+    expect(parsed.records.map((row) => row.game_id)).toEqual(['g1', 'other', 'g2'])
+  })
+
+  test('overlapping child processes append without a false partial-write error', async () => {
+    const file = path.join(dir, 'index.jsonl')
+    fs.writeFileSync(file, `${JSON.stringify({ game_id: 'prior' })}\n`, 'utf8')
+    const goPath = path.join(dir, 'go')
+    const readyA = path.join(dir, 'ready-a')
+    const readyB = path.join(dir, 'ready-b')
+    const started = [
+      runArchiveChild({
+        mode: 'append',
+        filePath: file,
+        rows: [{ game_id: 'a', fetched_at: '2026-12-17T13:16:54.238Z' }],
+        readyPath: readyA,
+        goPath,
+      }),
+      runArchiveChild({
+        mode: 'append',
+        filePath: file,
+        rows: [{ game_id: 'b', fetched_at: '2026-12-17T13:16:55.442Z' }],
+        readyPath: readyB,
+        goPath,
+      }),
+    ]
+    await waitForFiles([readyA, readyB])
+    fs.writeFileSync(goPath, 'go')
+    const results = await Promise.all(started)
+    expect(results.map((r) => r.ok)).toEqual([true, true])
+    expect(results.every((r) => r.code !== 'JSONL_PARTIAL_WRITE')).toBe(true)
+    const parsed = inspectJsonlText(fs.readFileSync(file, 'utf8'))
+    expect(parsed.appendable).toBe(true)
+    expect(parsed.corrupt).toEqual([])
+    expect(parsed.records).toHaveLength(3)
+    expect(parsed.records[0]).toEqual({ game_id: 'prior' })
+    expect(parsed.records.map((row) => row.game_id).sort()).toEqual(['a', 'b', 'prior'])
+    expect(fs.existsSync(archiveLockPath(file))).toBe(false)
+  })
+
+  test('a live lock times out instead of interleaving the JSONL write', async () => {
+    const file = path.join(dir, 'index.jsonl')
+    fs.writeFileSync(file, `${JSON.stringify({ game_id: 'g1' })}\n`, 'utf8')
+    const readyPath = path.join(dir, 'held')
+    const holder = runArchiveChild({
+      mode: 'hold-lock',
+      filePath: file,
+      readyPath,
+      holdMs: 1500,
+      waitMs: 5000,
+      staleMs: 10_000,
+    })
+    await waitForFiles([readyPath])
+    try {
+      appendJsonlToFile(file, [{ game_id: 'g2' }], { waitMs: 80, pollMs: 10, staleMs: 10_000 })
+      throw new Error('expected ArchiveWriteError')
+    } catch (err) {
+      expect(err).toBeInstanceOf(ArchiveWriteError)
+      expect(err.code).toBe('ARCHIVE_LOCK_TIMEOUT')
+      expect(err.message).toMatch(/archive lock timed out/)
+    }
+    expect(JSON.parse(fs.readFileSync(file, 'utf8').trim())).toEqual({ game_id: 'g1' })
+    await holder
+  })
+
+  test('a stale sidecar lock is stolen so a later append can proceed', () => {
+    const file = path.join(dir, 'index.jsonl')
+    fs.writeFileSync(file, `${JSON.stringify({ game_id: 'g1' })}\n`, 'utf8')
+    const lockPath = archiveLockPath(file)
+    fs.writeFileSync(lockPath, 'dead:1\n', 'utf8')
+    const stale = new Date(Date.now() - 1000)
+    fs.utimesSync(lockPath, stale, stale)
+    const result = appendJsonlToFile(file, [{ game_id: 'g2' }], { staleMs: 50, waitMs: 500, pollMs: 10 })
+    expect(result.written).toBe(1)
+    expect(fs.existsSync(lockPath)).toBe(false)
+  })
+
+  test('withArchiveFileLock is re-entrant in the same process', () => {
+    const file = path.join(dir, 'index.jsonl')
+    const seen = []
+    withArchiveFileLock(file, () => {
+      seen.push('outer')
+      withArchiveFileLock(file, () => {
+        seen.push('inner')
+        appendJsonlToFile(file, [{ game_id: 'nested' }])
+      })
+    })
+    expect(seen).toEqual(['outer', 'inner'])
+    expect(JSON.parse(fs.readFileSync(file, 'utf8').trim())).toEqual({ game_id: 'nested' })
+    expect(fs.existsSync(archiveLockPath(file))).toBe(false)
+  })
+
+  test('release leaves a successor lock in place', () => {
+    const file = path.join(dir, 'index.jsonl')
+    const lockPath = archiveLockPath(file)
+    withArchiveFileLock(file, () => {
+      fs.renameSync(lockPath, `${lockPath}.old`)
+      fs.writeFileSync(lockPath, 'successor-token\n', 'utf8')
+    })
+    expect(fs.readFileSync(lockPath, 'utf8')).toBe('successor-token\n')
+  })
+
+  test('a missing lock token on release does not delete a successor file', () => {
+    const file = path.join(dir, 'index.jsonl')
+    const lockPath = archiveLockPath(file)
+    withArchiveFileLock(file, () => {
+      fs.rmSync(lockPath, { force: true })
+      fs.writeFileSync(lockPath, 'successor-after-gap\n', 'utf8')
+    })
+    expect(fs.readFileSync(lockPath, 'utf8')).toBe('successor-after-gap\n')
+  })
+
+  test('this process recovers its own leftover sidecar instead of waiting', () => {
+    const file = path.join(dir, 'index.jsonl')
+    fs.writeFileSync(file, `${JSON.stringify({ game_id: 'g1' })}\n`, 'utf8')
+    const lockPath = archiveLockPath(file)
+    fs.writeFileSync(lockPath, `${process.pid}:leftover:test\n`, 'utf8')
+    const result = appendJsonlToFile(file, [{ game_id: 'g2' }], { waitMs: 500, pollMs: 10, staleMs: 60_000 })
+    expect(result.written).toBe(1)
+    expect(fs.existsSync(lockPath)).toBe(false)
+  })
+
+  test('persistent EACCES without a sidecar is not reported as a lock timeout', () => {
+    const file = path.join(dir, 'index.jsonl')
+    const realOpen = fs.openSync.bind(fs)
+    const spy = jest.spyOn(fs, 'openSync').mockImplementation((p, flag, ...rest) => {
+      if (flag === 'wx') {
+        const err = new Error('EACCES')
+        err.code = 'EACCES'
+        throw err
+      }
+      return realOpen(p, flag, ...rest)
+    })
+    const started = Date.now()
+    try {
+      try {
+        withArchiveFileLock(file, () => 'held', { waitMs: 5000, pollMs: 10, staleMs: 60_000 })
+        throw new Error('expected EACCES')
+      } catch (err) {
+        expect(err.code).toBe('EACCES')
+        expect(err).not.toBeInstanceOf(ArchiveWriteError)
+      }
+    } finally {
+      spy.mockRestore()
+    }
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
+  test('wx EPERM during lock handoff is retried', () => {
+    const file = path.join(dir, 'index.jsonl')
+    const realOpen = fs.openSync.bind(fs)
+    let wxAttempts = 0
+    const spy = jest.spyOn(fs, 'openSync').mockImplementation((p, flag, ...rest) => {
+      if (flag === 'wx') {
+        wxAttempts += 1
+        if (wxAttempts === 1) {
+          const err = new Error('EPERM')
+          err.code = 'EPERM'
+          throw err
+        }
+      }
+      return realOpen(p, flag, ...rest)
+    })
+    try {
+      withArchiveFileLock(file, () => 'held', { waitMs: 500, pollMs: 10, staleMs: 60_000 })
+    } finally {
+      spy.mockRestore()
+    }
+    expect(wxAttempts).toBeGreaterThanOrEqual(2)
+    expect(fs.existsSync(archiveLockPath(file))).toBe(false)
+  })
+
+  test('stale recovery renames the sidecar instead of unlinking it in place', () => {
+    const file = path.join(dir, 'index.jsonl')
+    fs.writeFileSync(file, `${JSON.stringify({ game_id: 'g1' })}\n`, 'utf8')
+    const lockPath = archiveLockPath(file)
+    fs.writeFileSync(lockPath, 'dead:1\n', 'utf8')
+    const stale = new Date(Date.now() - 1000)
+    fs.utimesSync(lockPath, stale, stale)
+    const renamedFrom = []
+    const realRename = fs.renameSync.bind(fs)
+    const renameSpy = jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      renamedFrom.push(String(from))
+      return realRename(from, to)
+    })
+    try {
+      const result = appendJsonlToFile(file, [{ game_id: 'g2' }], { staleMs: 50, waitMs: 500, pollMs: 10 })
+      expect(result.written).toBe(1)
+    } finally {
+      renameSpy.mockRestore()
+    }
+    expect(renamedFrom).toContain(lockPath)
+    expect(fs.existsSync(lockPath)).toBe(false)
   })
 })
 
