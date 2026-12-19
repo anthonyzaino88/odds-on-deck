@@ -413,6 +413,83 @@ describe('appendJsonl', () => {
     expect(JSON.parse(fs.readFileSync(file, 'utf8').trim())).toEqual({ game_id: 'nested' })
     expect(fs.existsSync(archiveLockPath(file))).toBe(false)
   })
+
+  test('release leaves a successor lock in place', () => {
+    const file = path.join(dir, 'index.jsonl')
+    const lockPath = archiveLockPath(file)
+    withArchiveFileLock(file, () => {
+      fs.renameSync(lockPath, `${lockPath}.old`)
+      fs.writeFileSync(lockPath, 'successor-token\n', 'utf8')
+    })
+    expect(fs.readFileSync(lockPath, 'utf8')).toBe('successor-token\n')
+  })
+
+  test('a missing lock token on release does not delete a successor file', () => {
+    const file = path.join(dir, 'index.jsonl')
+    const lockPath = archiveLockPath(file)
+    withArchiveFileLock(file, () => {
+      fs.rmSync(lockPath, { force: true })
+      fs.writeFileSync(lockPath, 'successor-after-gap\n', 'utf8')
+    })
+    expect(fs.readFileSync(lockPath, 'utf8')).toBe('successor-after-gap\n')
+  })
+
+  test('this process recovers its own leftover sidecar instead of waiting', () => {
+    const file = path.join(dir, 'index.jsonl')
+    fs.writeFileSync(file, `${JSON.stringify({ game_id: 'g1' })}\n`, 'utf8')
+    const lockPath = archiveLockPath(file)
+    fs.writeFileSync(lockPath, `${process.pid}:leftover:test\n`, 'utf8')
+    const result = appendJsonlToFile(file, [{ game_id: 'g2' }], { waitMs: 500, pollMs: 10, staleMs: 60_000 })
+    expect(result.written).toBe(1)
+    expect(fs.existsSync(lockPath)).toBe(false)
+  })
+
+  test('wx EPERM during lock handoff is retried', () => {
+    const file = path.join(dir, 'index.jsonl')
+    const realOpen = fs.openSync.bind(fs)
+    let wxAttempts = 0
+    const spy = jest.spyOn(fs, 'openSync').mockImplementation((p, flag, ...rest) => {
+      if (flag === 'wx') {
+        wxAttempts += 1
+        if (wxAttempts === 1) {
+          const err = new Error('EPERM')
+          err.code = 'EPERM'
+          throw err
+        }
+      }
+      return realOpen(p, flag, ...rest)
+    })
+    try {
+      withArchiveFileLock(file, () => 'held', { waitMs: 500, pollMs: 10, staleMs: 60_000 })
+    } finally {
+      spy.mockRestore()
+    }
+    expect(wxAttempts).toBeGreaterThanOrEqual(2)
+    expect(fs.existsSync(archiveLockPath(file))).toBe(false)
+  })
+
+  test('stale recovery renames the sidecar instead of unlinking it in place', () => {
+    const file = path.join(dir, 'index.jsonl')
+    fs.writeFileSync(file, `${JSON.stringify({ game_id: 'g1' })}\n`, 'utf8')
+    const lockPath = archiveLockPath(file)
+    fs.writeFileSync(lockPath, 'dead:1\n', 'utf8')
+    const stale = new Date(Date.now() - 1000)
+    fs.utimesSync(lockPath, stale, stale)
+    const renamedFrom = []
+    const realRename = fs.renameSync.bind(fs)
+    const renameSpy = jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      renamedFrom.push(String(from))
+      return realRename(from, to)
+    })
+    try {
+      const result = appendJsonlToFile(file, [{ game_id: 'g2' }], { staleMs: 50, waitMs: 500, pollMs: 10 })
+      expect(result.written).toBe(1)
+    } finally {
+      renameSpy.mockRestore()
+    }
+    expect(renamedFrom).toContain(lockPath)
+    expect(fs.existsSync(lockPath)).toBe(false)
+  })
 })
 
 describe('loadJsonlFieldSet / groupRowsByUtcDay', () => {
