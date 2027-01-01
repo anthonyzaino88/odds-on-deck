@@ -130,8 +130,8 @@ async function main() {
       skippedGameLine++
       continue
     }
-    if (plan.action === 'needs_review' && plan.reason === 'hold_timeout') {
-      toTimeout.push({ validation: v, game })
+    if (plan.action === 'needs_review' && (plan.reason === 'hold_timeout' || plan.reason === 'recorded_after_final')) {
+      toTimeout.push({ validation: v, game, reason: plan.reason })
       continue
     }
     if (plan.action === 'needs_review') {
@@ -154,7 +154,7 @@ async function main() {
   console.log(`\n📊 ${pending.length} total pending:`)
   console.log(`   ${toProcess.length} ready to process (${noGameFound} missing games)`)
   console.log(`   ${toVoid.length} cancelled games to void`)
-  console.log(`   ${toTimeout.length} postponed/suspended past hold timeout → needs_review`)
+  console.log(`   ${toTimeout.length} hold-timeout / recorded-after-final → needs_review`)
   console.log(`   ${skippedNotFinal} skipped (games not yet final / postponed / unplayed)`)
   console.log(`   ${skippedGameLine} skipped (source=game_line → gradePendingGameLines)\n`)
 
@@ -193,16 +193,19 @@ async function main() {
     console.log(`⚪  ${v.playerName.padEnd(20)} ${v.propType.padEnd(22)} void (game ${game?.status || 'cancelled'})`)
   }
 
-  for (const { validation: v, game } of toTimeout) {
+  for (const { validation: v, game, reason } of toTimeout) {
     assertCanWrite()
     const reviewedAt = new Date()
+    const reviewNote = reason === 'recorded_after_final'
+      ? `Pick recorded after game already finished (${game?.id || v.gameIdRef})`
+      : `Hold timeout — game still ${game?.status || 'postponed'} after 7 days`
     const write = await updateWithOptionalAudit(
       (payload) => supabase.from('PropValidation').update(payload).eq('id', v.id),
       {
         status: 'needs_review',
         notes: withPreservedCohortNotes(
           v.notes,
-          `Hold timeout — game still ${game?.status || 'postponed'} after 7 days`,
+          reviewNote,
         ),
         completedAt: reviewedAt.toISOString(),
         ...propValidationGradeAudit(reviewedAt, {
@@ -217,7 +220,7 @@ async function main() {
       continue
     }
     needsReview++
-    console.log(`⚠️  ${v.playerName} ${v.propType} - hold timeout (${game?.status})`)
+    console.log(`⚠️  ${v.playerName} ${v.propType} - ${reason === 'recorded_after_final' ? 'recorded after final' : 'hold timeout'} (${game?.status})`)
   }
 
   for (let i = 0; i < toProcess.length; i++) {

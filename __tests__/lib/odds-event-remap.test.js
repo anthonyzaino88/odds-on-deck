@@ -1,5 +1,6 @@
 import {
   applyEventRemap,
+  claimExclusiveOddsEventId,
   doubleheaderTwins,
   etDateKey,
   planEventRemap,
@@ -22,6 +23,10 @@ function mockSupabase(failures = [], { emptyAt = [] } = {}) {
           const chain = {
             eq(col, val) {
               op.filters.push([col, val])
+              return chain
+            },
+            neq(col, val) {
+              op.filters.push([col, val, 'neq'])
               return chain
             },
             select(cols) {
@@ -97,7 +102,11 @@ describe('applyEventRemap', () => {
     const res = await applyEventRemap(sb, args, quiet)
     expect(res).toEqual({ ok: true, state: 'remapped' })
     expect(sb.ops[0]).toMatchObject({ payload: { oddsApiEventId: 'b9d2' }, filters: [['id', G16.id]], select: 'id' })
-    expect(sb.ops[1]).toMatchObject({ payload: { oddsApiEventId: null }, filters: [['id', G17.id], ['oddsApiEventId', 'b9d2']], select: 'id' })
+    expect(sb.ops[1]).toMatchObject({
+      payload: { oddsApiEventId: null },
+      filters: [['oddsApiEventId', 'b9d2'], ['id', G16.id, 'neq']],
+      select: 'id',
+    })
   })
   test('clear failure after set -> both_mapped, logged loudly', async () => {
     const errors = []
@@ -116,18 +125,42 @@ describe('applyEventRemap', () => {
     const src = require('fs').readFileSync(require('path').join(__dirname, '../../lib/odds-event-remap.js'), 'utf8')
     expect(src).not.toMatch(/isUniqueViolation/)
     expect(src).not.toMatch(/state: 'unmapped'/)
+    expect(src).toMatch(/\.neq\('id', gameId\)/)
     const sb = mockSupabase([], { emptyAt: [0] })
     const res = await applyEventRemap(sb, args, quiet)
     expect(res.state).toBe('unchanged')
     expect(sb.ops).toHaveLength(1)
   })
-  test('zero-row clear after set -> both_mapped', async () => {
-    const errors = []
+  test('zero-row clear after set -> remapped (already exclusive)', async () => {
     const sb = mockSupabase([], { emptyAt: [1] })
-    const res = await applyEventRemap(sb, args, { error: (m) => errors.push(m) })
-    expect(res.state).toBe('both_mapped')
-    expect(errors[0]).toMatch(/HALF-DONE/)
+    const res = await applyEventRemap(sb, args, quiet)
+    expect(res).toEqual({ ok: true, state: 'remapped' })
     expect(sb.ops).toHaveLength(2)
+    expect(sb.ops[1].filters).toEqual([['oddsApiEventId', 'b9d2'], ['id', G16.id, 'neq']])
+  })
+})
+
+describe('claimExclusiveOddsEventId', () => {
+  test('sets the target then clears the event from every other row, even outside the slate', async () => {
+    const sb = mockSupabase()
+    const res = await claimExclusiveOddsEventId(sb, {
+      gameId: 'NYG_at_DAL_2027-01-03',
+      eventId: 'c8945d476449633912cf51a346ac98ca',
+    }, quiet)
+    expect(res.ok).toBe(true)
+    expect(res.state).toBe('claimed')
+    expect(sb.ops[0]).toMatchObject({
+      payload: { oddsApiEventId: 'c8945d476449633912cf51a346ac98ca' },
+      filters: [['id', 'NYG_at_DAL_2027-01-03']],
+    })
+    expect(sb.ops[1]).toMatchObject({
+      payload: { oddsApiEventId: null },
+      filters: [
+        ['oddsApiEventId', 'c8945d476449633912cf51a346ac98ca'],
+        ['id', 'NYG_at_DAL_2027-01-03', 'neq'],
+      ],
+    })
+    expect(sb.ops[1].filters.some((f) => f[0] === 'date')).toBe(false)
   })
 })
 
@@ -163,6 +196,7 @@ describe('fetch-live-odds wiring', () => {
   })
   test('re-map goes through applyEventRemap (set-before-clear)', () => {
     expect(src).toMatch(/applyEventRemap\(supabase/)
+    expect(src).toMatch(/claimExclusiveOddsEventId\(supabase/)
     expect(src).not.toMatch(/update\(\{ oddsApiEventId: null \}\)\.eq\('id', alreadyMapped\.id\)/)
     expect(src).not.toMatch(/state === 'unmapped'/)
   })

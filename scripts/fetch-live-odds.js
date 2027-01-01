@@ -56,6 +56,11 @@ import {
   parseLiveOddsArgs,
   LIVE_ODDS_USAGE,
   planSingleGameOddsCalls,
+  buildEventIdToGameMap,
+  pickSharedEventGame,
+  pickFinishedGameRedirect,
+  finishedGameRedirectTeamPairs,
+  FINISHED_GAME_REDIRECT_STATUSES,
 } from '../lib/live-odds-landing.js'
 import { formatEtDateKey } from '../lib/todays-games.js'
 import { parseStoredGameDate } from '../lib/score-updater.js'
@@ -72,7 +77,7 @@ import {
   sanitizeOddsApiError,
   sanitizedErrorMessage,
 } from '../lib/odds-api-budget.js'
-import { applyEventRemap, planEventRemap, shouldCheckPropsCache } from '../lib/odds-event-remap.js'
+import { applyEventRemap, claimExclusiveOddsEventId, planEventRemap, shouldCheckPropsCache } from '../lib/odds-event-remap.js'
 import { isCancelledGameStatus } from '../lib/game-grade-eligibility.js'
 
 // Game ids whose oddsApiEventId changed during this run (new map, reclaim,
@@ -498,10 +503,21 @@ async function mapAndSaveEventIds(oddsGames, sport, date) {
           CHANGED_MAPPING_GAME_IDS.add(alreadyMapped.id)
           CHANGED_MAPPING_GAME_IDS.add(plan.target.id)
         }
-      } else if (plan.action === 'skip_doubleheader') {
-        console.warn(`    ⚠️  ${alreadyMapped.id} start differs from event ${oddsGame.id.substring(0, 8)}... by ${driftH}h; doubleheader — re-map skipped`)
-      } else if (plan.action === 'keep') {
-        console.warn(`    ⚠️  ${alreadyMapped.id} start differs from event ${oddsGame.id.substring(0, 8)}... by ${driftH}h; no better row — kept`)
+      } else {
+        const claimed = await claimExclusiveOddsEventId(supabase, { gameId: alreadyMapped.id, eventId: oddsGame.id })
+        if (claimed.ok && claimed.cleared.length > 0) {
+          console.log(`    🧹 Cleared event ${oddsGame.id.substring(0, 8)}... from ${claimed.cleared.length} other Game row(s); kept ${alreadyMapped.id}`)
+          for (const row of claimed.cleared) {
+            if (row?.id) CHANGED_MAPPING_GAME_IDS.add(row.id)
+            const extra = dbGames.find((g) => g.id === row?.id)
+            if (extra) extra.oddsApiEventId = null
+          }
+        }
+        if (plan.action === 'skip_doubleheader') {
+          console.warn(`    ⚠️  ${alreadyMapped.id} start differs from event ${oddsGame.id.substring(0, 8)}... by ${driftH}h; doubleheader — re-map skipped`)
+        } else if (plan.action === 'keep') {
+          console.warn(`    ⚠️  ${alreadyMapped.id} start differs from event ${oddsGame.id.substring(0, 8)}... by ${driftH}h; no better row — kept`)
+        }
       }
       alreadyMappedCount++
       continue
@@ -532,18 +548,21 @@ async function mapAndSaveEventIds(oddsGames, sport, date) {
     })
     
     if (dbGame) {
-      // Save mapping
-      const { error } = await supabase
-        .from('Game')
-        .update({ oddsApiEventId: oddsGame.id })
-        .eq('id', dbGame.id)
-      
-      if (error) {
-        console.error(`    ❌ Mapping error for ${dbGame.id}: ${error.message}`)
+      const claimed = await claimExclusiveOddsEventId(supabase, { gameId: dbGame.id, eventId: oddsGame.id })
+      if (!claimed.ok) {
+        console.error(`    ❌ Mapping error for ${dbGame.id}: ${claimed.error?.message || claimed.state}`)
       } else {
         console.log(`    ✅ Mapped: ${dbGame.away.abbr} @ ${dbGame.home.abbr} → ${oddsGame.id.substring(0, 8)}...`)
-        if (dbGame.oddsApiEventId) {
+        if (dbGame.oddsApiEventId && dbGame.oddsApiEventId !== oddsGame.id) {
           console.log(`       (reclaimed from stale event ${String(dbGame.oddsApiEventId).substring(0, 8)}... no longer in feed)`)
+        }
+        if (claimed.cleared.length > 0) {
+          console.log(`       (cleared the same event from ${claimed.cleared.length} other Game row(s))`)
+          for (const row of claimed.cleared) {
+            if (row?.id) CHANGED_MAPPING_GAME_IDS.add(row.id)
+            const extra = dbGames.find((g) => g.id === row?.id)
+            if (extra) extra.oddsApiEventId = null
+          }
         }
         // Keep the in-memory rows in sync so a later event cannot take this row too.
         dbGame.oddsApiEventId = oddsGame.id
@@ -595,7 +614,7 @@ async function saveGameOdds(games, sport, date) {
     const oddsEventIds = games.map(g => g.id)
     const { data: justMappedGames } = await supabase
       .from('Game')
-      .select('id, oddsApiEventId')
+      .select('id, oddsApiEventId, date, status')
       .eq('sport', sport)
       .in('oddsApiEventId', oddsEventIds)
     
@@ -614,7 +633,7 @@ async function saveGameOdds(games, sport, date) {
   const allEventIds = games.map(g => g.id)
   let { data: dbGames, error: queryError } = await supabase
     .from('Game')
-    .select('id, oddsApiEventId')
+    .select('id, oddsApiEventId, date, status')
     .eq('sport', sport)
     .in('oddsApiEventId', allEventIds)
   
@@ -635,7 +654,7 @@ async function saveGameOdds(games, sport, date) {
     
     const { data: dateGames, error: dateError } = await supabase
       .from('Game')
-      .select('id, oddsApiEventId')
+      .select('id, oddsApiEventId, date, status')
       .eq('sport', sport)
       .gte('date', dateStart.toISOString())
       .lte('date', dateEnd.toISOString())
@@ -663,7 +682,7 @@ async function saveGameOdds(games, sport, date) {
       
       const { data: expandedGames, error: expandedError } = await supabase
         .from('Game')
-        .select('id, oddsApiEventId')
+        .select('id, oddsApiEventId, date, status')
         .eq('sport', sport)
         .gte('date', expandedStart.toISOString())
         .lte('date', expandedEnd.toISOString())
@@ -682,14 +701,16 @@ async function saveGameOdds(games, sport, date) {
     }
   }
   
-  // Create lookup map from all found games
+  // Create lookup map from all found games. Shared event IDs pick the
+  // row closest to the Odds API commence_time, preferring a non-final.
+  const eventTimeByEventId = {}
+  for (const game of games) {
+    if (game?.id) eventTimeByEventId[game.id] = eventCommenceMs(game.commence_time, dateStr)
+  }
   const eventIdToGameId = {}
-  if (dbGames) {
-    dbGames.forEach(g => {
-      if (g.oddsApiEventId) {
-        eventIdToGameId[g.oddsApiEventId] = g.id
-      }
-    })
+  const pickedByEvent = buildEventIdToGameMap(dbGames, eventTimeByEventId)
+  for (const [eventId, picked] of Object.entries(pickedByEvent)) {
+    eventIdToGameId[eventId] = picked.id
   }
   
   console.log(`  ✅ Total mapped games for lookup: ${Object.keys(eventIdToGameId).length} out of ${games.length} odds games`)
@@ -718,16 +739,16 @@ async function saveGameOdds(games, sport, date) {
       if (teamMatch) {
         console.log(`    ✅ Found game by team match: ${teamMatch.id}`)
         // Update the mapping
-        const { error: updateError } = await supabase
-          .from('Game')
-          .update({ oddsApiEventId: game.id })
-          .eq('id', teamMatch.id)
-        
-        if (!updateError) {
+        const claimed = await claimExclusiveOddsEventId(supabase, { gameId: teamMatch.id, eventId: game.id })
+        if (claimed.ok) {
           eventIdToGameId[game.id] = teamMatch.id
           ourGameId = teamMatch.id
+          for (const row of claimed.cleared) {
+            if (row?.id) CHANGED_MAPPING_GAME_IDS.add(row.id)
+          }
+          CHANGED_MAPPING_GAME_IDS.add(teamMatch.id)
         } else {
-          console.warn(`    ⚠️  Failed to update mapping: ${updateError.message}`)
+          console.warn(`    ⚠️  Failed to update mapping: ${claimed.error?.message || claimed.state}`)
         }
       } else {
         console.warn(`    ⚠️  No database game found for Odds API event ${game.id.substring(0, 16)}... (${game.away_team} @ ${game.home_team})`)
@@ -855,7 +876,7 @@ async function fetchPlayerProps(sport, date, oddsGames, ignoreCache = false) {
 
     const { data: mappedRows, error: mappedError } = await supabase
       .from('Game')
-      .select('id, oddsApiEventId, date')
+      .select('id, oddsApiEventId, date, status')
       .eq('sport', sport)
       .not('oddsApiEventId', 'is', null)
       .gte('date', bounds.startIso)
@@ -867,15 +888,18 @@ async function fetchPlayerProps(sport, date, oddsGames, ignoreCache = false) {
       return []
     }
 
-    const mappedEventIds = new Set(
-      (mappedRows || []).map(row => row.oddsApiEventId).filter(Boolean)
-    )
+    const eventTimeByEventId = {}
+    for (const game of oddsGames || []) {
+      if (game?.id) eventTimeByEventId[game.id] = eventCommenceMs(game.commence_time, date)
+    }
+    const pickedByEvent = buildEventIdToGameMap(mappedRows, eventTimeByEventId)
+    const mappedEventIds = new Set(Object.keys(pickedByEvent))
     // PlayerPropCache.gameId stores OUR Game.id, not the Odds API event id.
     const eventIdToOurGameId = new Map(
-      (mappedRows || []).filter(row => row.oddsApiEventId).map(row => [row.oddsApiEventId, row.id])
+      Object.entries(pickedByEvent).map(([eventId, row]) => [eventId, row.id])
     )
     const eventIdToGameDate = new Map(
-      (mappedRows || []).filter(row => row.oddsApiEventId).map(row => [row.oddsApiEventId, row.date])
+      Object.entries(pickedByEvent).map(([eventId, row]) => [eventId, row.date])
     )
     const totalOddsEvents = oddsGames.length
     const mappedOddsGames = oddsGames.filter(game => mappedEventIds.has(game.id))
@@ -1035,71 +1059,81 @@ async function savePlayerProps(gameProps, sport) {
     console.warn(`  ⚠️  Error querying games for props: ${error.message}`)
   }
   
-  // Final games may redirect props to the next scheduled sibling.
+  // Final games may redirect props to the next scheduled sibling,
+  // including rematches with home and away reversed.
   // not_needed / cancelled must not move props onto another game.
   const skippedGames = (dbGames || []).filter((g) => propSaveDecision(g) === 'skip')
   for (const skipped of skippedGames) {
     console.log(`  ⏭️  Skipping props for ${skipped.id} (status=${skipped.status}; not moving onto another game)`)
   }
   const skippedGameIds = new Set(skippedGames.map((g) => g.id))
-  const finalGames = (dbGames || []).filter((g) => propSaveDecision(g) === 'redirect')
-  let siblingLookup = {}
-  if (finalGames.length > 0) {
-    console.log(`  ⚠️  ${finalGames.length} mapped games are final — looking for next scheduled sibling...`)
-    for (const fg of finalGames) {
-      const { data: nextGame } = await supabase
-        .from('Game')
-        .select('id, date, status')
-        .eq('sport', sport)
-        .eq('homeId', fg.homeId)
-        .eq('awayId', fg.awayId)
-        .in('status', ['scheduled', 'pre-game', 'pre_game', 'warmup'])
-        .gt('date', fg.date)
-        .order('date', { ascending: true })
-        .limit(1)
-        .single()
-      if (nextGame) {
-        siblingLookup[fg.id] = nextGame
-        console.log(`    🔄 Redirecting ${fg.id} → ${nextGame.id}`)
-      }
-    }
+  const eventTimeByEventId = Object.fromEntries(
+    gameProps.map((gp) => [gp.gameId, eventCommenceMs(gp.commenceTime)])
+  )
+
+  function landingRowsFrom(rows) {
+    return gamesEligibleForPropSave(rows).filter((g) => !skippedGameIds.has(g.id))
   }
-  
-  // Create lookup map (redirect final games to their sibling)
-  const eventIdToGameData = {}
-  gamesEligibleForPropSave(dbGames).forEach((g) => {
-    if (skippedGameIds.has(g.id)) return
-    eventIdToGameData[g.oddsApiEventId] = {
-      mappedGame: g,
-      redirectGame: siblingLookup[g.id] || null,
-    }
-  })
-  
-  // If direct lookup didn't find all, try broader query
-  if (Object.keys(eventIdToGameData).length < eventIds.length) {
+
+  let landingRows = landingRowsFrom(dbGames)
+  let pickedByEvent = buildEventIdToGameMap(landingRows, eventTimeByEventId)
+
+  // If direct lookup didn't find all, try broader query then re-pick.
+  if (Object.keys(pickedByEvent).length < eventIds.length) {
     console.log(`  🔍 Direct lookup incomplete, trying broader query...`)
     const { data: allMappedGames } = await supabase
       .from('Game')
       .select('id, oddsApiEventId, date, status, homeId, awayId')
       .eq('sport', sport)
       .not('oddsApiEventId', 'is', null)
-    
-      if (allMappedGames) {
-        allMappedGames.forEach(g => {
-          if (
-            g.oddsApiEventId
-            && eventIds.includes(g.oddsApiEventId)
-            && !eventIdToGameData[g.oddsApiEventId]
-            && propSaveDecision(g) !== 'skip'
-            && !skippedGameIds.has(g.id)
-          ) {
-            eventIdToGameData[g.oddsApiEventId] = {
-              mappedGame: g,
-              redirectGame: null,
-            }
-          }
-        })
+      .in('oddsApiEventId', eventIds)
+
+    if (allMappedGames) {
+      const extraSkipped = allMappedGames.filter((g) => propSaveDecision(g) === 'skip')
+      for (const skipped of extraSkipped) skippedGameIds.add(skipped.id)
+      const byId = new Map(landingRows.map((g) => [g.id, g]))
+      for (const row of landingRowsFrom(allMappedGames)) {
+        if (!byId.has(row.id)) {
+          landingRows.push(row)
+          byId.set(row.id, row)
+        }
       }
+      pickedByEvent = buildEventIdToGameMap(landingRows, eventTimeByEventId)
+    }
+  }
+
+  const finalGames = Object.values(pickedByEvent).filter((g) => propSaveDecision(g) === 'redirect')
+  const siblingLookup = {}
+  if (finalGames.length > 0) {
+    console.log(`  ⚠️  ${finalGames.length} mapped games are final — looking for next scheduled sibling...`)
+    for (const fg of finalGames) {
+      const candidates = []
+      for (const pair of finishedGameRedirectTeamPairs(fg)) {
+        const { data: nextGames } = await supabase
+          .from('Game')
+          .select('id, date, status, homeId, awayId')
+          .eq('sport', sport)
+          .eq('homeId', pair.homeId)
+          .eq('awayId', pair.awayId)
+          .in('status', FINISHED_GAME_REDIRECT_STATUSES)
+          .gt('date', fg.date)
+          .order('date', { ascending: true })
+        candidates.push(...(nextGames || []))
+      }
+      const nextGame = pickFinishedGameRedirect(fg, candidates)
+      if (nextGame) {
+        siblingLookup[fg.id] = nextGame
+        console.log(`    🔄 Redirecting ${fg.id} → ${nextGame.id}`)
+      }
+    }
+  }
+
+  const eventIdToGameData = {}
+  for (const [eventId, mappedGame] of Object.entries(pickedByEvent)) {
+    eventIdToGameData[eventId] = {
+      mappedGame,
+      redirectGame: siblingLookup[mappedGame.id] || null,
+    }
   }
   
   console.log(`  💾 Saving player props to database (${Object.keys(eventIdToGameData).length} games mapped out of ${eventIds.length} props)...`)
@@ -1473,13 +1507,14 @@ async function loadSingleGameTarget({ gameId, eventId, sport }) {
   else query = query.eq('oddsApiEventId', eventId)
   if (sport && sport !== 'all') query = query.eq('sport', sport)
 
-  const { data, error } = await query.limit(1)
+  const { data, error } = await query
   if (error) {
     console.error(`❌ Game lookup failed: ${error.message}`)
     return null
   }
-  const game = Array.isArray(data) ? data[0] : data
-  return game || null
+  const rows = Array.isArray(data) ? data : (data ? [data] : [])
+  if (gameId) return rows[0] || null
+  return pickSharedEventGame(rows) || null
 }
 
 async function fetchSingleGameOdds(game, { eventId, cacheFresh } = {}) {

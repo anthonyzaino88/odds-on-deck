@@ -7,7 +7,9 @@ import {
   isImpossibleMlbFinal,
   attachSettledParlayOdds,
   etDateKey,
+  GAME_FINISH_GRACE_MS,
   parlayOddsForUnits,
+  pickRecordedAfterGameFinished,
   planStatLookupFromGame,
   settledParlayDecimalOdds,
   shouldVoidFromGame,
@@ -229,6 +231,51 @@ describe('planStatLookupFromGame / player props', () => {
       { source: 'game_line', propType: 'moneyline' },
       mlbGame(),
     )).toEqual({ action: 'skip_game_line', reason: 'source_game_line' })
+  })
+
+  test('does not grade a pick recorded after its attached game already finished', () => {
+    const septFinal = mlbGame({
+      id: 'DAL_at_NYG_2026-09-13',
+      sport: 'nfl',
+      date: '2026-09-13T17:00:00.000Z',
+      status: 'final',
+      homeScore: 40,
+      awayScore: 37,
+    })
+    const recordedAt = '2026-12-30T16:00:00.000Z'
+    expect(pickRecordedAfterGameFinished({ timestamp: recordedAt }, septFinal)).toBe(true)
+    expect(planStatLookupFromGame(septFinal, { recordedAt })).toEqual({
+      action: 'needs_review',
+      reason: 'recorded_after_final',
+    })
+    expect(planPlayerStatValidation(
+      { source: 'system_generated', propType: 'player_reception_yds', timestamp: recordedAt },
+      septFinal,
+    )).toEqual({ action: 'needs_review', reason: 'recorded_after_final' })
+    expect(planGameLineSettlement(septFinal, { recordedAt })).toEqual({
+      action: 'needs_review',
+      reason: 'recorded_after_final',
+    })
+  })
+
+  test('a pick recorded before kickoff of a now-final game still grades', () => {
+    const janGame = mlbGame({
+      date: '2027-01-03T18:00:00.000Z',
+      status: 'final',
+    })
+    const recordedAt = '2026-12-30T16:00:00.000Z'
+    expect(pickRecordedAfterGameFinished({ timestamp: recordedAt }, janGame)).toBe(false)
+    expect(planStatLookupFromGame(janGame, { recordedAt }).action).toBe('lookup')
+    expect(planGameLineSettlement(janGame, { recordedAt }).action).toBe('grade')
+  })
+
+  test('a live pick recorded during the game still grades after it is final', () => {
+    const kickoff = Date.parse('2026-09-26T23:05:00.000Z')
+    const during = new Date(kickoff + 60 * 60 * 1000).toISOString()
+    expect(during).not.toBe('')
+    expect(GAME_FINISH_GRACE_MS).toBeGreaterThan(4 * 60 * 60 * 1000)
+    expect(pickRecordedAfterGameFinished({ timestamp: during }, mlbGame())).toBe(false)
+    expect(planStatLookupFromGame(mlbGame(), { recordedAt: during }).action).toBe('lookup')
   })
 })
 

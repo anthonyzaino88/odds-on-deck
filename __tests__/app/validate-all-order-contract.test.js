@@ -56,6 +56,7 @@ describe('validate:all grades props before parlays', () => {
   test('validate-pending-props skips source=game_line and does not treat date-is-past as final', () => {
     const src = read('scripts/validate-pending-props.js')
     expect(src).toMatch(/planPlayerStatValidation/)
+    expect(src).toMatch(/recorded_after_final/)
     expect(src).not.toMatch(/gameDate < yesterday/)
     expect(src).toMatch(/voidPropValidationPatch/)
     expect(src).toMatch(/planPlayerAppearanceGrade/)
