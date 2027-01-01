@@ -58,6 +58,8 @@ import {
   planSingleGameOddsCalls,
   buildEventIdToGameMap,
   pickSharedEventGame,
+  pickMappedOddsGame,
+  syncExclusiveEventMapping,
   pickFinishedGameRedirect,
   finishedGameRedirectTeamPairs,
   FINISHED_GAME_REDIRECT_STATUSES,
@@ -480,10 +482,10 @@ async function mapAndSaveEventIds(oddsGames, sport, date) {
   const isReclaimable = (g) => Boolean(g?.oddsApiEventId) && !feedEventIds.has(g.oddsApiEventId)
   
   for (const oddsGame of oddsGames) {
-    // Check if this odds game is already mapped to a database game
-    const alreadyMapped = dbGames.find(g => g.oddsApiEventId === oddsGame.id)
+    const mappedEventTime = eventCommenceMs(oddsGame.commence_time, date)
+    // Closest non-final row that already holds this event — not DB order.
+    const alreadyMapped = pickMappedOddsGame(dbGames, oddsGame.id, mappedEventTime)
     if (alreadyMapped) {
-      const mappedEventTime = eventCommenceMs(oddsGame.commence_time, date)
       const siblings = dbGames.filter(g => g.id !== alreadyMapped.id
         && matchTeams((g.home?.abbr || g.home?.name || '').trim(), (g.away?.abbr || g.away?.name || '').trim(),
           (oddsGame.home_team || '').trim(), (oddsGame.away_team || '').trim(), sport))
@@ -493,10 +495,12 @@ async function mapAndSaveEventIds(oddsGames, sport, date) {
         const result = await applyEventRemap(supabase, { fromId: alreadyMapped.id, toId: plan.target.id, eventId: oddsGame.id })
         if (result.ok) {
           console.log(`    🔁 Re-mapped ${oddsGame.id.substring(0, 8)}... ${alreadyMapped.id} → ${plan.target.id} (start drift ${driftH}h)`)
-          alreadyMapped.oddsApiEventId = null
-          plan.target.oddsApiEventId = oddsGame.id
+          syncExclusiveEventMapping(dbGames, { keepId: plan.target.id, eventId: oddsGame.id })
           CHANGED_MAPPING_GAME_IDS.add(alreadyMapped.id)
           CHANGED_MAPPING_GAME_IDS.add(plan.target.id)
+          for (const row of result.cleared || []) {
+            if (row?.id) CHANGED_MAPPING_GAME_IDS.add(row.id)
+          }
           remapped++
         } else if (result.state === 'both_mapped') {
           plan.target.oddsApiEventId = oddsGame.id
@@ -505,13 +509,16 @@ async function mapAndSaveEventIds(oddsGames, sport, date) {
         }
       } else {
         const claimed = await claimExclusiveOddsEventId(supabase, { gameId: alreadyMapped.id, eventId: oddsGame.id })
-        if (claimed.ok && claimed.cleared.length > 0) {
-          console.log(`    🧹 Cleared event ${oddsGame.id.substring(0, 8)}... from ${claimed.cleared.length} other Game row(s); kept ${alreadyMapped.id}`)
-          for (const row of claimed.cleared) {
-            if (row?.id) CHANGED_MAPPING_GAME_IDS.add(row.id)
-            const extra = dbGames.find((g) => g.id === row?.id)
-            if (extra) extra.oddsApiEventId = null
+        if (claimed.ok) {
+          const extras = (claimed.cleared || []).filter((row) => row?.id && row.id !== alreadyMapped.id)
+          syncExclusiveEventMapping(dbGames, { keepId: alreadyMapped.id, eventId: oddsGame.id })
+          if (extras.length > 0) {
+            console.log(`    🧹 Cleared event ${oddsGame.id.substring(0, 8)}... from ${extras.length} other Game row(s); kept ${alreadyMapped.id}`)
+            for (const row of extras) CHANGED_MAPPING_GAME_IDS.add(row.id)
           }
+        } else if (claimed.state === 'both_mapped') {
+          alreadyMapped.oddsApiEventId = oddsGame.id
+          CHANGED_MAPPING_GAME_IDS.add(alreadyMapped.id)
         }
         if (plan.action === 'skip_doubleheader') {
           console.warn(`    ⚠️  ${alreadyMapped.id} start differs from event ${oddsGame.id.substring(0, 8)}... by ${driftH}h; doubleheader — re-map skipped`)
@@ -549,24 +556,24 @@ async function mapAndSaveEventIds(oddsGames, sport, date) {
     
     if (dbGame) {
       const claimed = await claimExclusiveOddsEventId(supabase, { gameId: dbGame.id, eventId: oddsGame.id })
-      if (!claimed.ok) {
+      if (claimed.state === 'unchanged') {
         console.error(`    ❌ Mapping error for ${dbGame.id}: ${claimed.error?.message || claimed.state}`)
       } else {
         console.log(`    ✅ Mapped: ${dbGame.away.abbr} @ ${dbGame.home.abbr} → ${oddsGame.id.substring(0, 8)}...`)
         if (dbGame.oddsApiEventId && dbGame.oddsApiEventId !== oddsGame.id) {
           console.log(`       (reclaimed from stale event ${String(dbGame.oddsApiEventId).substring(0, 8)}... no longer in feed)`)
         }
-        if (claimed.cleared.length > 0) {
-          console.log(`       (cleared the same event from ${claimed.cleared.length} other Game row(s))`)
-          for (const row of claimed.cleared) {
-            if (row?.id) CHANGED_MAPPING_GAME_IDS.add(row.id)
-            const extra = dbGames.find((g) => g.id === row?.id)
-            if (extra) extra.oddsApiEventId = null
-          }
-        }
-        // Keep the in-memory rows in sync so a later event cannot take this row too.
-        dbGame.oddsApiEventId = oddsGame.id
         CHANGED_MAPPING_GAME_IDS.add(dbGame.id)
+        if (claimed.ok) {
+          const extras = (claimed.cleared || []).filter((row) => row?.id && row.id !== dbGame.id)
+          syncExclusiveEventMapping(dbGames, { keepId: dbGame.id, eventId: oddsGame.id })
+          if (extras.length > 0) {
+            console.log(`       (cleared the same event from ${extras.length} other Game row(s))`)
+            for (const row of extras) CHANGED_MAPPING_GAME_IDS.add(row.id)
+          }
+        } else {
+          dbGame.oddsApiEventId = oddsGame.id
+        }
         mapped++
       }
     } else {
@@ -740,15 +747,18 @@ async function saveGameOdds(games, sport, date) {
         console.log(`    ✅ Found game by team match: ${teamMatch.id}`)
         // Update the mapping
         const claimed = await claimExclusiveOddsEventId(supabase, { gameId: teamMatch.id, eventId: game.id })
-        if (claimed.ok) {
+        if (claimed.state === 'unchanged') {
+          console.warn(`    ⚠️  Failed to update mapping: ${claimed.error?.message || claimed.state}`)
+        } else {
           eventIdToGameId[game.id] = teamMatch.id
           ourGameId = teamMatch.id
-          for (const row of claimed.cleared) {
-            if (row?.id) CHANGED_MAPPING_GAME_IDS.add(row.id)
-          }
           CHANGED_MAPPING_GAME_IDS.add(teamMatch.id)
-        } else {
-          console.warn(`    ⚠️  Failed to update mapping: ${claimed.error?.message || claimed.state}`)
+          if (claimed.ok) {
+            syncExclusiveEventMapping(dbGames, { keepId: teamMatch.id, eventId: game.id })
+            for (const row of claimed.cleared || []) {
+              if (row?.id) CHANGED_MAPPING_GAME_IDS.add(row.id)
+            }
+          }
         }
       } else {
         console.warn(`    ⚠️  No database game found for Odds API event ${game.id.substring(0, 16)}... (${game.away_team} @ ${game.home_team})`)

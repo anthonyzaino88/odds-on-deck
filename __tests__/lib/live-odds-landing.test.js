@@ -15,6 +15,8 @@ import {
   gamesEligibleForPropSave,
   propSaveDecision,
   pickSharedEventGame,
+  pickMappedOddsGame,
+  syncExclusiveEventMapping,
   buildEventIdToGameMap,
   pickFinishedGameRedirect,
   finishedGameRedirectTeamPairs,
@@ -229,6 +231,31 @@ describe('pickSharedEventGame', () => {
     }
     expect(pickSharedEventGame([almost, JAN_NYG_AT_DAL], JAN_EVENT_MS).id).toBe('NYG_at_DAL_2027-01-03')
     expect(pickSharedEventGame([JAN_NYG_AT_DAL, almost], JAN_EVENT_MS).id).toBe('NYG_at_DAL_2027-01-03')
+  })
+
+  test('pickMappedOddsGame exclusive-claims the January row, not DB-order first', () => {
+    expect(pickMappedOddsGame(
+      [SEPT_DAL_AT_NYG, JAN_NYG_AT_DAL],
+      SHARED_EVENT_ID,
+      JAN_EVENT_MS,
+    ).id).toBe('NYG_at_DAL_2027-01-03')
+    expect(pickMappedOddsGame(
+      [JAN_NYG_AT_DAL, SEPT_DAL_AT_NYG],
+      SHARED_EVENT_ID,
+      JAN_EVENT_MS,
+    ).id).toBe('NYG_at_DAL_2027-01-03')
+  })
+
+  test('syncExclusiveEventMapping nulls every other in-memory row with the event', () => {
+    const rows = [
+      { ...SEPT_DAL_AT_NYG },
+      { ...JAN_NYG_AT_DAL },
+      { id: 'other', oddsApiEventId: 'evt-other' },
+    ]
+    syncExclusiveEventMapping(rows, { keepId: JAN_NYG_AT_DAL.id, eventId: SHARED_EVENT_ID })
+    expect(rows[0].oddsApiEventId).toBeNull()
+    expect(rows[1].oddsApiEventId).toBe(SHARED_EVENT_ID)
+    expect(rows[2].oddsApiEventId).toBe('evt-other')
   })
 
   test('buildEventIdToGameMap is order-independent for a shared LV@ARI id', () => {
@@ -788,6 +815,8 @@ describe('fetch-live-odds wiring for cache, spread, and single-game fetch', () =
     expect(src).toMatch(/savePlayerProps\(gameProps, sportKey\)/)
     expect(src).toMatch(/buildEventIdToGameMap/)
     expect(src).toMatch(/pickSharedEventGame/)
+    expect(src).toMatch(/pickMappedOddsGame/)
+    expect(src).toMatch(/syncExclusiveEventMapping/)
     expect(src).toMatch(/pickFinishedGameRedirect/)
     expect(src).toMatch(/finishedGameRedirectTeamPairs/)
     expect(src).toMatch(/claimExclusiveOddsEventId/)

@@ -85,6 +85,7 @@ describe('validate:all grades props before parlays', () => {
     const src = read('lib/validation.js')
     expect(src).toMatch(/isLegacyNhlModelRecord/)
     expect(src).toMatch(/Leave legacy NHL game_line rows pending/)
+    expect(src).toMatch(/id, status, date, homeScore, awayScore, sport/)
     expect(src).toMatch(/fetchPendingGameLines/)
     expect(src).toMatch(/paginateSupabaseSelect/)
     expect(src).toMatch(/GAME_LINE_PENDING_PAGE_SIZE/)

@@ -100,7 +100,7 @@ describe('applyEventRemap', () => {
   test('sets new row before clearing old and selects id on both writes', async () => {
     const sb = mockSupabase()
     const res = await applyEventRemap(sb, args, quiet)
-    expect(res).toEqual({ ok: true, state: 'remapped' })
+    expect(res).toEqual({ ok: true, state: 'remapped', cleared: [{ id: 'row' }] })
     expect(sb.ops[0]).toMatchObject({ payload: { oddsApiEventId: 'b9d2' }, filters: [['id', G16.id]], select: 'id' })
     expect(sb.ops[1]).toMatchObject({
       payload: { oddsApiEventId: null },
@@ -134,7 +134,7 @@ describe('applyEventRemap', () => {
   test('zero-row clear after set -> remapped (already exclusive)', async () => {
     const sb = mockSupabase([], { emptyAt: [1] })
     const res = await applyEventRemap(sb, args, quiet)
-    expect(res).toEqual({ ok: true, state: 'remapped' })
+    expect(res).toEqual({ ok: true, state: 'remapped', cleared: [] })
     expect(sb.ops).toHaveLength(2)
     expect(sb.ops[1].filters).toEqual([['oddsApiEventId', 'b9d2'], ['id', G16.id, 'neq']])
   })
@@ -199,6 +199,8 @@ describe('fetch-live-odds wiring', () => {
     expect(src).toMatch(/claimExclusiveOddsEventId\(supabase/)
     expect(src).not.toMatch(/update\(\{ oddsApiEventId: null \}\)\.eq\('id', alreadyMapped\.id\)/)
     expect(src).not.toMatch(/state === 'unmapped'/)
+    expect(src).toMatch(/claimed\.state === 'unchanged'/)
+    expect(src).toMatch(/syncExclusiveEventMapping\(dbGames/)
   })
 
   test('props query is pre-game only (no in_progress / halftime Odds API spend)', () => {
