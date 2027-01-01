@@ -2388,7 +2388,7 @@ describe('ops docs and script wiring', () => {
 
   test('fetch-live-odds selects Game.date for NFL adjacent cache TTL and probes first', () => {
     const src = readFileSync(join(process.cwd(), 'scripts/fetch-live-odds.js'), 'utf8')
-    expect(src).toMatch(/select\('id, oddsApiEventId, date'\)/)
+    expect(src).toMatch(/select\('id, oddsApiEventId, date, status'\)/)
     expect(src).toMatch(/propsCacheMaxAgeMs/)
     expect(src).toMatch(/runOddsQuotaProbe/)
     expect(src).toMatch(/purpose: 'fetch'/)

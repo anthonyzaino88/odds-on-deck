@@ -14,6 +14,12 @@ import {
   resolvePropLanding,
   gamesEligibleForPropSave,
   propSaveDecision,
+  pickSharedEventGame,
+  pickMappedOddsGame,
+  syncExclusiveEventMapping,
+  buildEventIdToGameMap,
+  pickFinishedGameRedirect,
+  finishedGameRedirectTeamPairs,
   propsCacheMaxAgeMs,
   DEFAULT_NFL_ADJACENT_PROPS_TTL_MS,
   PROP_CACHE_EXPIRES_MS,
@@ -184,6 +190,150 @@ describe('propSaveDecision', () => {
     expect(gamesEligibleForPropSave([retired, live]).map((game) => game.id)).toEqual([
       'TB_at_CLE_2026-10-20',
     ])
+  })
+})
+
+const SHARED_EVENT_ID = 'c8945d476449633912cf51a346ac98ca'
+const DAL = 'NFL_6'
+const NYG = 'NFL_19'
+const SEPT_DAL_AT_NYG = {
+  id: 'DAL_at_NYG_2026-09-13',
+  date: '2026-09-13T17:00:00.000Z',
+  status: 'final',
+  homeId: NYG,
+  awayId: DAL,
+  oddsApiEventId: SHARED_EVENT_ID,
+}
+const JAN_NYG_AT_DAL = {
+  id: 'NYG_at_DAL_2027-01-03',
+  date: '2027-01-03T18:00:00.000Z',
+  status: 'scheduled',
+  homeId: DAL,
+  awayId: NYG,
+  oddsApiEventId: SHARED_EVENT_ID,
+}
+const JAN_EVENT_MS = eventCommenceMs('2027-01-03T18:00:00.000Z')
+const SEPT_EVENT_MS = eventCommenceMs('2026-09-13T17:00:00.000Z')
+
+describe('pickSharedEventGame', () => {
+  test('lands Jan 3 NYG@DAL props on the scheduled rematch in either row order', () => {
+    const septFirst = pickSharedEventGame([SEPT_DAL_AT_NYG, JAN_NYG_AT_DAL], JAN_EVENT_MS)
+    const janFirst = pickSharedEventGame([JAN_NYG_AT_DAL, SEPT_DAL_AT_NYG], JAN_EVENT_MS)
+    expect(septFirst.id).toBe('NYG_at_DAL_2027-01-03')
+    expect(janFirst.id).toBe('NYG_at_DAL_2027-01-03')
+  })
+
+  test('prefers a non-final row even when a final is slightly closer', () => {
+    const almost = {
+      ...SEPT_DAL_AT_NYG,
+      id: 'DAL_at_NYG_2027-01-03_wrong',
+      date: '2027-01-03T17:30:00.000Z',
+      status: 'final',
+    }
+    expect(pickSharedEventGame([almost, JAN_NYG_AT_DAL], JAN_EVENT_MS).id).toBe('NYG_at_DAL_2027-01-03')
+    expect(pickSharedEventGame([JAN_NYG_AT_DAL, almost], JAN_EVENT_MS).id).toBe('NYG_at_DAL_2027-01-03')
+  })
+
+  test('pickMappedOddsGame exclusive-claims the January row, not DB-order first', () => {
+    expect(pickMappedOddsGame(
+      [SEPT_DAL_AT_NYG, JAN_NYG_AT_DAL],
+      SHARED_EVENT_ID,
+      JAN_EVENT_MS,
+    ).id).toBe('NYG_at_DAL_2027-01-03')
+    expect(pickMappedOddsGame(
+      [JAN_NYG_AT_DAL, SEPT_DAL_AT_NYG],
+      SHARED_EVENT_ID,
+      JAN_EVENT_MS,
+    ).id).toBe('NYG_at_DAL_2027-01-03')
+  })
+
+  test('pickMappedOddsGame claims the matching final, not a later non-final rematch', () => {
+    expect(pickMappedOddsGame(
+      [SEPT_DAL_AT_NYG, JAN_NYG_AT_DAL],
+      SHARED_EVENT_ID,
+      SEPT_EVENT_MS,
+    ).id).toBe('DAL_at_NYG_2026-09-13')
+    expect(pickMappedOddsGame(
+      [JAN_NYG_AT_DAL, SEPT_DAL_AT_NYG],
+      SHARED_EVENT_ID,
+      SEPT_EVENT_MS,
+    ).id).toBe('DAL_at_NYG_2026-09-13')
+    expect(pickSharedEventGame(
+      [SEPT_DAL_AT_NYG, JAN_NYG_AT_DAL],
+      SEPT_EVENT_MS,
+    ).id).toBe('NYG_at_DAL_2027-01-03')
+  })
+
+  test('syncExclusiveEventMapping nulls every other in-memory row with the event', () => {
+    const rows = [
+      { ...SEPT_DAL_AT_NYG },
+      { ...JAN_NYG_AT_DAL },
+      { id: 'other', oddsApiEventId: 'evt-other' },
+    ]
+    syncExclusiveEventMapping(rows, { keepId: JAN_NYG_AT_DAL.id, eventId: SHARED_EVENT_ID })
+    expect(rows[0].oddsApiEventId).toBeNull()
+    expect(rows[1].oddsApiEventId).toBe(SHARED_EVENT_ID)
+    expect(rows[2].oddsApiEventId).toBe('evt-other')
+  })
+
+  test('buildEventIdToGameMap is order-independent for a shared LV@ARI id', () => {
+    const eventId = 'shared-lv-ari'
+    const august = {
+      id: 'ARI_at_LV_2026-08-13',
+      date: '2026-08-13T17:00:00.000Z',
+      status: 'final',
+      oddsApiEventId: eventId,
+    }
+    const january = {
+      id: 'LV_at_ARI_2027-01-03',
+      date: '2027-01-03T21:25:00.000Z',
+      status: 'scheduled',
+      oddsApiEventId: eventId,
+    }
+    const eventTime = eventCommenceMs('2027-01-03T21:25:00.000Z')
+    expect(buildEventIdToGameMap([august, january], { [eventId]: eventTime })[eventId].id)
+      .toBe('LV_at_ARI_2027-01-03')
+    expect(buildEventIdToGameMap([january, august], { [eventId]: eventTime })[eventId].id)
+      .toBe('LV_at_ARI_2027-01-03')
+  })
+})
+
+describe('pickFinishedGameRedirect (reversed venue)', () => {
+  test('redirects DAL@NYG final onto NYG@DAL scheduled rematch', () => {
+    expect(finishedGameRedirectTeamPairs(SEPT_DAL_AT_NYG)).toEqual([
+      { homeId: NYG, awayId: DAL },
+      { homeId: DAL, awayId: NYG },
+    ])
+    expect(pickFinishedGameRedirect(SEPT_DAL_AT_NYG, [JAN_NYG_AT_DAL])?.id)
+      .toBe('NYG_at_DAL_2027-01-03')
+    expect(pickFinishedGameRedirect(SEPT_DAL_AT_NYG, [JAN_NYG_AT_DAL, SEPT_DAL_AT_NYG])?.id)
+      .toBe('NYG_at_DAL_2027-01-03')
+  })
+
+  test('still redirects a same-venue next-day sibling', () => {
+    const finalGame = {
+      id: 'TOR_at_BAL_2026-09-22',
+      date: '2026-09-22T23:05:00.000Z',
+      status: 'final',
+      homeId: 'MLB_110',
+      awayId: 'MLB_141',
+    }
+    const nextGame = {
+      id: 'TOR_at_BAL_2026-09-23',
+      date: '2026-09-23T23:05:00.000Z',
+      status: 'scheduled',
+      homeId: 'MLB_110',
+      awayId: 'MLB_141',
+    }
+    expect(pickFinishedGameRedirect(finalGame, [nextGame])?.id).toBe('TOR_at_BAL_2026-09-23')
+  })
+
+  test('does not redirect onto an earlier or final sibling', () => {
+    expect(pickFinishedGameRedirect(JAN_NYG_AT_DAL, [SEPT_DAL_AT_NYG])).toBeNull()
+    expect(pickFinishedGameRedirect(SEPT_DAL_AT_NYG, [{
+      ...JAN_NYG_AT_DAL,
+      status: 'final',
+    }])).toBeNull()
   })
 })
 
@@ -681,6 +831,13 @@ describe('fetch-live-odds wiring for cache, spread, and single-game fetch', () =
     expect(src).toMatch(/callOddsAPI\(endpoint\)/)
     expect(src).toMatch(/fetchPlayerProps\(sportKey, gameDate, games, cacheFresh\)/)
     expect(src).toMatch(/savePlayerProps\(gameProps, sportKey\)/)
+    expect(src).toMatch(/buildEventIdToGameMap/)
+    expect(src).toMatch(/pickSharedEventGame/)
+    expect(src).toMatch(/pickMappedOddsGame/)
+    expect(src).toMatch(/syncExclusiveEventMapping/)
+    expect(src).toMatch(/pickFinishedGameRedirect/)
+    expect(src).toMatch(/finishedGameRedirectTeamPairs/)
+    expect(src).toMatch(/claimExclusiveOddsEventId/)
     expect(src).toMatch(/applyInjuryAvailability/)
     expect(src).toMatch(/createOddsApiBudget/)
     expect(src).toMatch(/oddsApiEventOddsEndpoint\(sportConfig\.id, resolvedEventId\)/)
