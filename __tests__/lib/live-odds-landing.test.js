@@ -213,6 +213,7 @@ const JAN_NYG_AT_DAL = {
   oddsApiEventId: SHARED_EVENT_ID,
 }
 const JAN_EVENT_MS = eventCommenceMs('2027-01-03T18:00:00.000Z')
+const SEPT_EVENT_MS = eventCommenceMs('2026-09-13T17:00:00.000Z')
 
 describe('pickSharedEventGame', () => {
   test('lands Jan 3 NYG@DAL props on the scheduled rematch in either row order', () => {
@@ -243,6 +244,23 @@ describe('pickSharedEventGame', () => {
       [JAN_NYG_AT_DAL, SEPT_DAL_AT_NYG],
       SHARED_EVENT_ID,
       JAN_EVENT_MS,
+    ).id).toBe('NYG_at_DAL_2027-01-03')
+  })
+
+  test('pickMappedOddsGame claims the matching final, not a later non-final rematch', () => {
+    expect(pickMappedOddsGame(
+      [SEPT_DAL_AT_NYG, JAN_NYG_AT_DAL],
+      SHARED_EVENT_ID,
+      SEPT_EVENT_MS,
+    ).id).toBe('DAL_at_NYG_2026-09-13')
+    expect(pickMappedOddsGame(
+      [JAN_NYG_AT_DAL, SEPT_DAL_AT_NYG],
+      SHARED_EVENT_ID,
+      SEPT_EVENT_MS,
+    ).id).toBe('DAL_at_NYG_2026-09-13')
+    expect(pickSharedEventGame(
+      [SEPT_DAL_AT_NYG, JAN_NYG_AT_DAL],
+      SEPT_EVENT_MS,
     ).id).toBe('NYG_at_DAL_2027-01-03')
   })
 

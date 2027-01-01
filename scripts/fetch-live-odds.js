@@ -483,7 +483,8 @@ async function mapAndSaveEventIds(oddsGames, sport, date) {
   
   for (const oddsGame of oddsGames) {
     const mappedEventTime = eventCommenceMs(oddsGame.commence_time, date)
-    // Closest non-final row that already holds this event — not DB order.
+    // Closest start among rows that already hold this event — not DB order
+    // and not prefer-non-final (that belongs to prop landing, not claim).
     const alreadyMapped = pickMappedOddsGame(dbGames, oddsGame.id, mappedEventTime)
     if (alreadyMapped) {
       const siblings = dbGames.filter(g => g.id !== alreadyMapped.id
